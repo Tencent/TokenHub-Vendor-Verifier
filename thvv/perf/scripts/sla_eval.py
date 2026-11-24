@@ -399,7 +399,11 @@ _ADMISSION_BANDS = (
     ("200k_1m", "200K–1M"),
 )
 _ADMISSION_KEYS = (
-    "kimi-k3.1-pro", "glm-5.3-flashx", "glm-5.3-flash", "deepseek-v4.1-flash",
+    "kimi-k3.1-pro",
+    "glm-5.3-flashx",
+    "glm-5.3-flash",
+    "glm-5.3",
+    "deepseek-v4.1-flash",
 )
 
 
@@ -593,8 +597,9 @@ def evaluate_report_row(
 
     P5 Rate 只出现在报告列里，不参与达标判定。
 
-    命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / deepseek-v4.1-flash
-    时改走分桶准入（相对基准 ≥ 60%）。
+    命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
+    deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 60%）。
+    glm-5.3 写在 flashx、flash 之后，避免把这两个名字截走。
 
     返回：
       {"tier", "pass", "violations": [...], "failed_fields": set(...), "thresholds"}
