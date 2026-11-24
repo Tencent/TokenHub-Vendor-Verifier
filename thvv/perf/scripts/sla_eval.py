@@ -398,7 +398,9 @@ _ADMISSION_BANDS = (
     ("128_200k", "128K–200K"),
     ("200k_1m", "200K–1M"),
 )
-_ADMISSION_KEYS = ("kimi-k3.1-pro", "glm-5.3-flashx", "glm-5.3-flash")
+_ADMISSION_KEYS = (
+    "kimi-k3.1-pro", "glm-5.3-flashx", "glm-5.3-flash", "deepseek-v4.1-flash",
+)
 
 
 def _bucket_tokens(bucket: Optional[str]) -> int:
@@ -591,7 +593,8 @@ def evaluate_report_row(
 
     P5 Rate 只出现在报告列里，不参与达标判定。
 
-    命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash 时改走分桶准入（相对基准 ≥ 60%）。
+    命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / deepseek-v4.1-flash
+    时改走分桶准入（相对基准 ≥ 60%）。
 
     返回：
       {"tier", "pass", "violations": [...], "failed_fields": set(...), "thresholds"}
