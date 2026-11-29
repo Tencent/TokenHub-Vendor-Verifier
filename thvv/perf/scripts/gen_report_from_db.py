@@ -33,7 +33,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_perf_dashboard import _failed_detail, failure_reasons  # noqa: E402
 from sla_eval import (  # noqa: E402
-    evaluate_report_row, admission_threshold_rows,
+    DEFAULT_ADMISSION_RATIO, admission_ratio_text, admission_threshold_rows,
+    evaluate_report_row, set_admission_ratio,
 )
 
 
@@ -480,6 +481,7 @@ def write_sla_sheet(wb, model: str = ""):
         ws.cell(row=note_row, column=1, value="判定").font = Font(bold=True)
         ws.cell(row=note_row, column=2, value=(
             "TPS P50、TPS P5 = 实测/基准；TTFT P50、TTFT P95 = 基准/实测。"
+            f"准入线 = 基准 × {admission_ratio_text()}。"
             "1k–128k 用 ≤128K，200k 用 128K–200K，512k/1m 用 200K–1M。"
             "成功率不到 100% 整行标红。KV 命中只展示，不参与标红。"
             "任一指标不够则整行标红，未达标单元格深红加粗。"
@@ -497,7 +499,8 @@ def write_sla_sheet(wb, model: str = ""):
     ws.cell(row=2, column=2, value=(
         "绝对阈值里 Avg TTFT、P90 TTFT、Avg Rate > 30 t/s 暂不参与标红。"
         "成功率不到 100% 仍整行标红。"
-        "kimi-k3.1-pro、glm-5.3-flashx、glm-5.3-flash、glm-5.3、deepseek-v4.1-flash 另按分桶基准的 60% 标红。"
+        "kimi-k3.1-pro、glm-5.3-flashx、glm-5.3-flash、glm-5.3、deepseek-v4.1-flash 另按分桶基准的 "
+        f"{admission_ratio_text()} 标红。"
     ))
     ws.column_dimensions["A"].width = 14
     ws.column_dimensions["B"].width = 88
@@ -544,7 +547,11 @@ def main():
     ap.add_argument("--client", default="", help="客户端位置（如：美国硅谷 / 国内广州）")
     ap.add_argument("--network", default="", help="后端网络链接说明")
     ap.add_argument("--api-url", default="", help="被测接口地址，写入「失败请求详情」的请求URL列（query/userinfo 会被去除）")
-    ap.add_argument("--model", default="", help="模型名；命中准入表时按分桶基准的 60% 标红")
+    ap.add_argument("--model", default="",
+                    help="模型名；命中准入表时按分桶基准 × 准入比例（默认 60%%）标红")
+    ap.add_argument("--admission-ratio", default=None,
+                    help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
+                         f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
     ap.add_argument("--out", default="", help="输出 xlsx 路径，默认 results/性能测试报告_<ts>.xlsx")
     ap.add_argument(
         "--filter",
@@ -555,6 +562,13 @@ def main():
     ap.add_argument("--tpm-window-sec", type=float, default=60.0, help="TPM/QPM 趋势图滑动窗口秒数，默认 60")
     ap.add_argument("--no-tpm-html", action="store_true", help="不生成 TPM 趋势 HTML（默认与 xlsx 同名伴随生成）")
     args = ap.parse_args()
+
+    if args.admission_ratio:
+        try:
+            set_admission_ratio(args.admission_ratio)
+        except ValueError as exc:
+            ap.error(str(exc))
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}")
 
     root = Path(args.results_dir)
     runs = find_run_dirs(root)
