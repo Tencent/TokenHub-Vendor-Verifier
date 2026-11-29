@@ -446,6 +446,11 @@ def admission_ratio_text() -> str:
     return f"{ADMISSION_RATIO * 100:g}%"
 # (tps_p50, tps_p5, ttft_p50_s, ttft_p95_s)
 _ADMISSION_TABLES: Dict[str, Dict[str, Tuple[float, float, float, float]]] = {
+    "kimi-k3": {
+        "le_128k": (60.0, 36.0, 4.78, 14.38),
+        "128_200k": (60.2, 35.9, 6.56, 17.94),
+        "200k_1m": (62.7, 36.2, 8.61, 25.95),
+    },
     "kimi-k3.1-pro": {
         "le_128k": (60.8, 35.0, 3.23, 10.36),
         "128_200k": (63.8, 36.8, 4.16, 12.32),
@@ -491,6 +496,7 @@ _ADMISSION_BANDS = (
     ("200k_1m", "200K–1M"),
 )
 _ADMISSION_KEYS = (
+    "kimi-k3",
     "kimi-k3.1-pro",
     "glm-5.3-flashx",
     "glm-5.3-flash",
@@ -699,7 +705,7 @@ def evaluate_report_row(
     （默认 60%，可用环境变量 ADMISSION_RATIO 或 set_admission_ratio() 覆盖）。
     绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
-    命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
+    命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
     deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
     model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
     按规范化后精确相等匹配，不做接入点名包含匹配。
