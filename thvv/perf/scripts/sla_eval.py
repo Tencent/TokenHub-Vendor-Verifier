@@ -451,7 +451,7 @@ _ADMISSION_TABLES: Dict[str, Dict[str, Tuple[float, float, float, float]]] = {
         "128_200k": (63.8, 36.8, 4.16, 12.32),
         "200k_1m": (65.3, 37.7, 5.34, 16.04),
     },
-    # 匹配按去掉横线后的最长键，flashx 长于 flash，glm-5.3-flash 长于 glm-5.3
+    # 准入表键 = 标准模型名；接入点名/版本后缀请在流水线用 ADMISSION_MODEL 显式指定
     "glm-5.3-flashx": {
         "le_128k": (178.5, 116.8, 1.80, 4.32),
         "128_200k": (186.5, 119.4, 2.24, 4.92),
@@ -467,7 +467,7 @@ _ADMISSION_TABLES: Dict[str, Dict[str, Tuple[float, float, float, float]]] = {
         "128_200k": (96.9, 52.1, 2.53, 6.88),
         "200k_1m": (101.2, 50.3, 3.45, 10.22),
     },
-    # 短名即可，deepseek-v4.1-flash-1017 也会命中这条
+    # 标准名；deepseek-v4.1-flash-1017 这类带后缀的名字需通过 ADMISSION_MODEL 指定本键
     "deepseek-v4.1-flash": {
         "le_128k": (221.4, 138.0, 1.05, 1.98),
         "128_200k": (232.4, 162.8, 1.37, 2.87),
@@ -509,19 +509,21 @@ def _bucket_tokens(bucket: Optional[str]) -> int:
 
 
 def _norm_model_name(name: Optional[str]) -> str:
-    """去掉大小写、下划线和横线。接入点常写成 flash-x，和 flashx 是同一个模型。"""
+    """去掉大小写、下划线和横线，只用于容忍写法差异（flash-x / flash_x）。"""
     return (name or "").lower().replace("_", "").replace("-", "")
 
 
+# 规范化后精确匹配：准入判定必须拿标准模型名（流水线的 TARGET_MODEL），
+# 不再从接入点名里做包含匹配。
+_ADMISSION_KEY_INDEX = {_norm_model_name(key): key for key in _ADMISSION_KEYS}
+
+
 def admission_model_key(model: Optional[str]) -> Optional[str]:
-    """模型名命中准入表时返回表键。按规范化后的最长键匹配，flashx 长于 flash。"""
+    """模型名规范化后与准入表精确相等才命中；接入点/别名请传标准模型名。"""
     low = _norm_model_name(model)
     if not low:
         return None
-    hits = [key for key in _ADMISSION_KEYS if _norm_model_name(key) in low]
-    if not hits:
-        return None
-    return max(hits, key=lambda key: len(_norm_model_name(key)))
+    return _ADMISSION_KEY_INDEX.get(low)
 
 
 def admission_band(bucket: Optional[str]) -> Optional[str]:
@@ -699,7 +701,8 @@ def evaluate_report_row(
 
     命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
     deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
-    名字会先去掉横线再按最长键匹配，因此 ep-glm-5.3-flash-x 归到 flashx。
+    model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
+    按规范化后精确相等匹配，不做接入点名包含匹配。
 
     返回：
       {"tier", "pass", "violations": [...], "failed_fields": set(...), "thresholds"}

@@ -236,6 +236,10 @@ SLA判定标准 sheet：各档位 TTFT P50/P90 阈值 + Avg Rate 下限，便于
 > 默认 60%，可用环境变量 `ADMISSION_RATIO=0.6` / `60` / `60%` 覆盖，也可给报告脚本传
 > `--admission-ratio 70`。流水线链路：官方流水线 11768664 的 `ADMISSION_RATIO` 入参 →
 > 性能子流水线 12000371 → `thvv/perf/run.sh` → 两份报告。
+>
+> **准入模型名**：准入表按「规范化后精确匹配」，不做接入点名包含匹配。`ep-xxx`、`deepseek-v4.1-flash-1017`
+> 这类名字请用 `ADMISSION_MODEL`（流水线取 `TARGET_MODEL`）指定标准名，例如
+> `ADMISSION_MODEL=deepseek-v4.1-flash`；报告脚本对应参数为 `--admission-model`，缺省回退 `--model`。
 
 > 失败请求的逐条明细只在 HTML 报告第四章「失败请求明细」中呈现，xlsx 不再包含该 sheet。
 
