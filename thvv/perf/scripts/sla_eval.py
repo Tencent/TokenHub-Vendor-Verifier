@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -374,12 +376,74 @@ FIELD_P5_RATE = "P5 Rate(t/s)"
 FIELD_CACHE_HIT = "Avg Cache Hit Ratio"
 SLA_FIELDS = (FIELD_SUCCESS, FIELD_AVG_TTFT, FIELD_P90_TTFT, FIELD_AVG_RATE)
 
-# 上下文分桶准入：实测相对基准 ≥ 60%。
+# 上下文分桶准入：实测相对基准 ≥ ADMISSION_RATIO（默认 60%，可由流水线/环境变量覆盖）。
 # TPS（越大越好）= 实测 / 基准；TTFT（越小越好）= 基准 / 实测。
 # 分桶按压测档位标签，不按实测 prompt token：
 #   1k–128k → ≤128K，200k → 128K–200K，512k/1m → 200K–1M。
 # KV 命中只展示，不参与标红。
-ADMISSION_RATIO = 0.60
+DEFAULT_ADMISSION_RATIO = 0.60
+
+
+def parse_admission_ratio(raw: Any) -> Optional[float]:
+    """把 0.6 / "0.6" / "60" / "60%" 统一成小数比例；非法返回 None。
+
+    口径：带 % 按百分数；不带 % 时 >1 视为百分数、≤1 视为小数。
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v, pct = float(raw), False
+    else:
+        s = str(raw).strip()
+        if not s:
+            return None
+        pct = s.endswith("%")
+        if pct:
+            s = s[:-1].strip()
+        try:
+            v = float(s)
+        except ValueError:
+            return None
+        if not pct and v > 1:
+            pct = True
+    ratio = v / 100.0 if pct else v
+    if not (0 < ratio <= 1):
+        return None
+    return ratio
+
+
+def _env_admission_ratio() -> float:
+    raw = os.environ.get("ADMISSION_RATIO", "")
+    if not str(raw).strip():
+        return DEFAULT_ADMISSION_RATIO
+    ratio = parse_admission_ratio(raw)
+    if ratio is None:
+        print(
+            f"[warn] ADMISSION_RATIO={raw!r} 非法（应为 (0,1] 的小数或 (0,100] 的百分数），"
+            f"回退默认 {DEFAULT_ADMISSION_RATIO * 100:g}%",
+            file=sys.stderr,
+        )
+        return DEFAULT_ADMISSION_RATIO
+    return ratio
+
+
+ADMISSION_RATIO = _env_admission_ratio()
+
+
+def set_admission_ratio(raw: Any) -> float:
+    """运行期覆盖准入比例（报告生成器 CLI 用）。非法值抛 ValueError。"""
+    global ADMISSION_RATIO
+    ratio = parse_admission_ratio(raw)
+    if ratio is None:
+        raise ValueError(
+            f"非法准入比例 {raw!r}：应为 (0,1] 的小数或 (0,100] 的百分数")
+    ADMISSION_RATIO = ratio
+    return ratio
+
+
+def admission_ratio_text() -> str:
+    """给报告文案用：0.6 → "60%"、"0.55" → "55%"、0.625 → "62.5%"。"""
+    return f"{ADMISSION_RATIO * 100:g}%"
 # (tps_p50, tps_p5, ttft_p50_s, ttft_p95_s)
 _ADMISSION_TABLES: Dict[str, Dict[str, Tuple[float, float, float, float]]] = {
     "kimi-k3.1-pro": {
@@ -525,7 +589,7 @@ def threshold_rows() -> List[Dict[str, Any]]:
 
 
 def _check_high(measured, baseline, field, label, unit, violations, failed_fields, band_label):
-    """越大越好：实测 / 基准 ≥ 60%。"""
+    """越大越好：实测 / 基准 ≥ 准入比例。"""
     if measured is None or baseline is None or baseline <= 0:
         violations.append(f"{label} 缺失（档位 {band_label}）")
         failed_fields.add(field)
@@ -533,12 +597,13 @@ def _check_high(measured, baseline, field, label, unit, violations, failed_field
     ratio = measured / baseline
     if ratio + 1e-12 < ADMISSION_RATIO:
         violations.append(
-            f"{label} {measured:.2f}{unit} / 基准 {baseline:.2f}{unit} = {ratio * 100:.2f}% < 60%（{band_label}）")
+            f"{label} {measured:.2f}{unit} / 基准 {baseline:.2f}{unit} = {ratio * 100:.2f}% "
+            f"< {admission_ratio_text()}（{band_label}）")
         failed_fields.add(field)
 
 
 def _check_low(measured, baseline, field, label, violations, failed_fields, band_label):
-    """越小越好：基准 / 实测 ≥ 60%。"""
+    """越小越好：基准 / 实测 ≥ 准入比例。"""
     if measured is None or baseline is None:
         violations.append(f"{label} 缺失（档位 {band_label}）")
         failed_fields.add(field)
@@ -548,7 +613,8 @@ def _check_low(measured, baseline, field, label, violations, failed_fields, band
     ratio = baseline / measured
     if ratio + 1e-12 < ADMISSION_RATIO:
         violations.append(
-            f"{label} 基准 {baseline:.2f}s / 实测 {measured:.2f}s = {ratio * 100:.2f}% < 60%（{band_label}）")
+            f"{label} 基准 {baseline:.2f}s / 实测 {measured:.2f}s = {ratio * 100:.2f}% "
+            f"< {admission_ratio_text()}（{band_label}）")
         failed_fields.add(field)
 
 
@@ -627,11 +693,12 @@ def evaluate_report_row(
     """单行性能指标的验收判定，给 gen_report_from_db / gen_perf_dashboard 标红用。
 
     成功率不到 100% 时整行不达标，HTML 与 Excel 都会把成功率单元格标红。
-    命中准入模型时，另外要求 TPS / TTFT 相对分桶基准 ≥ 60%。
+    命中准入模型时，另外要求 TPS / TTFT 相对分桶基准 ≥ ADMISSION_RATIO
+    （默认 60%，可用环境变量 ADMISSION_RATIO 或 set_admission_ratio() 覆盖）。
     绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
     命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-    deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 60%）。
+    deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
     名字会先去掉横线再按最长键匹配，因此 ep-glm-5.3-flash-x 归到 flashx。
 
     返回：
@@ -751,9 +818,18 @@ def _main() -> None:
                           "`--matrix-dir` 是兼容别名")
     ap.add_argument("--user-tpm-quota", type=int, default=5_000_000,
                     help="用户实际 TPM 配额（默认 5_000_000）")
+    ap.add_argument("--admission-ratio", default=None,
+                    help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
+                         f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
     ap.add_argument("--out", "--output", type=Path, default=None, dest="out",
                     help="输出 sla_evaluation.json 路径；不传则写到来源目录")
     args = ap.parse_args()
+    if args.admission_ratio:
+        try:
+            set_admission_ratio(args.admission_ratio)
+        except ValueError as exc:
+            ap.error(str(exc))
+    print(f"   准入比例 = {admission_ratio_text()}")
 
     if args.evalscope_group_dir is not None:
         aggregated, result = evaluate_sla_from_evalscope_group(

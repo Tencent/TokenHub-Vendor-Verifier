@@ -31,9 +31,10 @@ from typing import Any, Dict, List, Optional, Tuple
 # SLA 判定与 Excel 报告共用同一套阈值（同目录脚本）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sla_eval import (  # noqa: E402
-    FIELD_AVG_RATE, FIELD_AVG_TTFT, FIELD_CACHE_HIT, FIELD_P5_RATE,
-    FIELD_P50_RATE, FIELD_P50_TTFT, FIELD_P90_TTFT, FIELD_P95_TTFT,
-    FIELD_SUCCESS, evaluate_report_row,
+    DEFAULT_ADMISSION_RATIO, FIELD_AVG_RATE, FIELD_AVG_TTFT,
+    FIELD_CACHE_HIT, FIELD_P5_RATE, FIELD_P50_RATE, FIELD_P50_TTFT,
+    FIELD_P90_TTFT, FIELD_P95_TTFT, FIELD_SUCCESS, admission_ratio_text,
+    evaluate_report_row, set_admission_ratio,
 )
 
 
@@ -449,7 +450,8 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
                 f'<div class="sla-hint">准入基准（{_b["band_label"]}）：'
                 f'TPS P50 {_b["tps_p50"]:.2f} ｜ TPS P5 {_b["tps_p5"]:.2f} ｜ '
                 f'TTFT P50 {_b["ttft_p50"]:.2f}s ｜ TTFT P95 {_b["ttft_p95"]:.2f}s'
-                f'（成功率须 100%；KV 命中不参与标红；不达标行标红，未达标单元格加粗）</div>')
+                f'（准入线 = 基准 × {admission_ratio_text()}；成功率须 100%；'
+                f'KV 命中不参与标红；不达标行标红，未达标单元格加粗）</div>')
         P.append('<div class="table-wrap"><table><thead><tr>'
                  '<th>并发</th><th>总请求</th><th>成功</th><th>失败</th><th>成功率</th>'
                  '<th>Avg TTFT(s)</th><th>Min TTFT(s)</th><th>Max TTFT(s)</th>'
@@ -740,7 +742,17 @@ def main():
     ap.add_argument("--out", default="", help="输出 HTML 路径，默认 <root>/性能测试报告.html")
     ap.add_argument("--title", default="性能压测仪表盘")
     ap.add_argument("--model", default="", help="模型名（展示用）")
+    ap.add_argument("--admission-ratio", default=None,
+                    help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
+                         f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
     args = ap.parse_args()
+
+    if args.admission_ratio:
+        try:
+            set_admission_ratio(args.admission_ratio)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}")
 
     root = args.run_dir or args.results_dir
     if not os.path.isdir(root):
