@@ -480,19 +480,21 @@ def _bucket_tokens(bucket: Optional[str]) -> int:
 
 
 def _norm_model_name(name: Optional[str]) -> str:
-    """去掉大小写、下划线和横线。接入点常写成 flash-x，和 flashx 是同一个模型。"""
+    """去掉大小写、下划线和横线，只用于容忍写法差异（flash-x / flash_x）。"""
     return (name or "").lower().replace("_", "").replace("-", "")
 
 
+# 规范化后精确匹配：准入判定必须拿标准模型名（流水线的 TARGET_MODEL），
+# 不再从接入点名里做包含匹配。
+_ADMISSION_KEY_INDEX = {_norm_model_name(key): key for key in _ADMISSION_KEYS}
+
+
 def admission_model_key(model: Optional[str]) -> Optional[str]:
-    """模型名命中准入表时返回表键。按规范化后的最长键匹配，flashx 长于 flash。"""
+    """模型名规范化后与准入表精确相等才命中；接入点/别名请传标准模型名。"""
     low = _norm_model_name(model)
     if not low:
         return None
-    hits = [key for key in _ADMISSION_KEYS if _norm_model_name(key) in low]
-    if not hits:
-        return None
-    return max(hits, key=lambda key: len(_norm_model_name(key)))
+    return _ADMISSION_KEY_INDEX.get(low)
 
 
 def admission_band(bucket: Optional[str]) -> Optional[str]:
@@ -670,7 +672,8 @@ def evaluate_report_row(
 
     命中 kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
     deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
-    名字会先去掉横线再按最长键匹配，因此 ep-glm-5.3-flash-x 归到 flashx。
+    model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
+    按规范化后精确相等匹配，不做接入点名包含匹配。
 
     返回：
       {"tier", "pass", "violations": [...], "failed_fields": set(...), "thresholds"}

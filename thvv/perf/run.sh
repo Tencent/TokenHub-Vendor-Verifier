@@ -30,6 +30,9 @@
 #   ADMISSION_RATIO     分桶准入比例（默认 0.6 = 60%）；命中准入表的模型按
 #                       TPS/TTFT 相对分桶基准判定，未达该比例即整行标红。
 #                       支持 0.6 / 60 / 60%，由 sla_eval.py 统一解析，可被流水线传入覆盖。
+#   ADMISSION_MODEL     准入判定用的标准模型名（如 glm-5.3-flash）；缺省依次回退
+#                       TARGET_MODEL、MODEL_NAME。准入表只做精确匹配，接入点名
+#                       或带版本后缀的名字必须用这个变量指定标准名。
 #   WARMUP_NUM          每次测量前的预热条数（默认 4，不计入结果统计）。
 #                       每档数据集是 4 组公共前缀轮转取样本，4 条正好各预热一组，
 #                       消除 1 并发档位被冷启动摊薄的问题（输入越长影响越大）；
@@ -91,6 +94,10 @@ fi
 # 分桶准入比例：TPS/TTFT 相对基准达到该比例才算达标（默认 60%）。
 # 可写 0.6 / 60 / 60%，由 scripts/sla_eval.py 统一解析；官方流水线同名变量传入即生效。
 export ADMISSION_RATIO="${ADMISSION_RATIO:-0.6}"
+
+# 准入判定用的标准模型名：优先 ADMISSION_MODEL，其次流水线的 TARGET_MODEL，
+# 最后回退请求体模型名。准入表只做「规范化后精确匹配」，接入点/版本后缀名必须靠这里指定。
+export ADMISSION_MODEL="${ADMISSION_MODEL:-${TARGET_MODEL:-$MODEL_NAME}}"
 
 # ---- 连接配置校验 ----
 # 背景：evalscope 对 --url 做过「无端点后缀就自动补」的处理，空串会被补成 '/chat/completions'，
@@ -425,6 +432,7 @@ cmd_bench() {
         --run-dir "$out" \
         --title "${MODEL_NAME} 性能压测报告 (${bucket})" \
         --model "$MODEL_NAME" \
+        --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
         --out "$out/性能测试报告.html" \
         2>&1 | tail -3 || echo "[warn] 报告生成失败，可手动运行: python3 scripts/gen_perf_dashboard.py --run-dir $out"
@@ -434,6 +442,7 @@ cmd_bench() {
     python3 scripts/gen_report_from_db.py --results-dir results \
         --filter "perf-${bucket}-${ts}" \
         ${MODEL_NAME:+--model "$MODEL_NAME"} \
+        --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
         ${CLIENT:+--client "$CLIENT"} \
         ${API_URL:+--api-url "$API_URL"} \
@@ -524,6 +533,7 @@ cmd_bench_all() {
     tlog "  档间冷却 : ${cooldown}s"
     tlog "  成功率早停阈值: ${sr_min}% (SUCCESS_RATE_MIN，设 0 关闭)"
     tlog "  分桶准入比例  : ${ADMISSION_RATIO} (ADMISSION_RATIO，TPS/TTFT 相对基准，默认 0.6)"
+    tlog "  准入判定模型  : ${ADMISSION_MODEL:-（空，将回退报告内模型名）} (ADMISSION_MODEL/TARGET_MODEL，需与准入表标准名一致)"
     tlog "  Group dir: $group_dir"
     tlog "========================================================="
 
@@ -691,6 +701,7 @@ cmd_bench_all() {
         --run-dir "$group_dir" \
         --title "${MODEL_NAME} 性能压测报告 (全档位 ${ts})" \
         --model "$MODEL_NAME" \
+        --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
         --out "$group_dir/性能测试报告.html" \
         2>&1 | tee -a "$group_log" || tlog "[warn] 报告生成失败，可手动运行: bash run.sh report --run-dir $group_dir"
@@ -700,6 +711,7 @@ cmd_bench_all() {
     python3 scripts/gen_report_from_db.py --results-dir results \
         ${xlsx_filter[@]+"${xlsx_filter[@]}"} \
         ${MODEL_NAME:+--model "$MODEL_NAME"} \
+        --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
         ${CLIENT:+--client "$CLIENT"} \
         ${API_URL:+--api-url "$API_URL"} \

@@ -301,7 +301,7 @@ def _fmt(v: Any, prec: int = 2, dash: str = '-') -> str:
 
 
 def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
-           model_hint: str = "") -> str:
+           model_hint: str = "", admission_model: str = "") -> str:
     groups = defaultdict(list)
     vendors = set()
     fail_items: List[dict] = []
@@ -336,7 +336,7 @@ def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
             avg_ttft_s=st.get("ttft_mean"),
             p90_ttft_s=st.get("ttft_p90"),
             avg_rate_tps=st.get("rate_mean"),
-            model=model_hint,
+            model=admission_model or model_hint,
             bucket=st.get("bucket"),
             p50_ttft_s=st.get("ttft_p50"),
             p95_ttft_s=st.get("ttft_p95"),
@@ -742,6 +742,9 @@ def main():
     ap.add_argument("--out", default="", help="输出 HTML 路径，默认 <root>/性能测试报告.html")
     ap.add_argument("--title", default="性能压测仪表盘")
     ap.add_argument("--model", default="", help="模型名（展示用）")
+    ap.add_argument("--admission-model", default=os.environ.get("ADMISSION_MODEL", ""),
+                    help="准入判定用的标准模型名（如 glm-5.3-flash）；默认取环境变量 "
+                         "ADMISSION_MODEL，否则回退 --model")
     ap.add_argument("--admission-ratio", default=None,
                     help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
                          f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
@@ -752,7 +755,8 @@ def main():
             set_admission_ratio(args.admission_ratio)
         except ValueError as exc:
             raise SystemExit(str(exc))
-    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}")
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}"
+          f"｜准入模型 = {args.admission_model or args.model or '-'}")
 
     root = args.run_dir or args.results_dir
     if not os.path.isdir(root):
@@ -762,7 +766,7 @@ def main():
     if not dbs:
         raise SystemExit(f"未在 {root} 下找到 benchmark_data.db")
 
-    html = render(dbs, args.title, args.model)
+    html = render(dbs, args.title, args.model, args.admission_model)
     out = args.out or os.path.join(root, "性能测试报告.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)

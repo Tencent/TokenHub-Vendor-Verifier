@@ -18,6 +18,7 @@ Sheets:
 import argparse
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
@@ -549,6 +550,9 @@ def main():
     ap.add_argument("--api-url", default="", help="被测接口地址，写入「失败请求详情」的请求URL列（query/userinfo 会被去除）")
     ap.add_argument("--model", default="",
                     help="模型名；命中准入表时按分桶基准 × 准入比例（默认 60%%）标红")
+    ap.add_argument("--admission-model", default=os.environ.get("ADMISSION_MODEL", ""),
+                    help="准入判定用的标准模型名（如 glm-5.3-flash）；默认取环境变量 "
+                         "ADMISSION_MODEL，否则回退 --model")
     ap.add_argument("--admission-ratio", default=None,
                     help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
                          f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
@@ -568,7 +572,8 @@ def main():
             set_admission_ratio(args.admission_ratio)
         except ValueError as exc:
             ap.error(str(exc))
-    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}")
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}"
+          f"｜准入模型 = {args.admission_model or args.model or '(取 db 内模型名)'}")
 
     root = Path(args.results_dir)
     runs = find_run_dirs(root)
@@ -588,6 +593,7 @@ def main():
         stats["后端网路链接"] = args.network or vendor
         stats["数据集"] = f"{bucket} ({run_tag})"
         stats["_model"] = args.model or model_name
+        stats["_admission_model"] = args.admission_model or stats["_model"]
         stats["_bucket"] = bucket
         rows.append(stats)
         print(f"[{run_tag}] success={stats['成功数']}/{stats['总请求数']} | "
@@ -620,7 +626,7 @@ def main():
             avg_ttft_s=r.get("Avg TTFT(s)"),
             p90_ttft_s=r.get("P90 TTFT(s)"),
             avg_rate_tps=r.get("Avg Rate(t/s)"),
-            model=r.get("_model"),
+            model=r.get("_admission_model") or r.get("_model"),
             bucket=r.get("_bucket"),
             p50_ttft_s=r.get("P50 TTFT(s)"),
             p95_ttft_s=r.get("P95 TTFT(s)"),
@@ -685,7 +691,8 @@ def main():
     # 失败明细遍历全部 runs（而非 rows）：全失败的 run 不进「性能指标」，但正是最需要排查的
     failures = collect_failures(runs, args.api_url)
     write_failure_sheet(wb, failures)
-    sheet_model = args.model or next((r.get("_model") for r in rows if r.get("_model")), "")
+    sheet_model = args.admission_model or args.model or next(
+        (r.get("_model") for r in rows if r.get("_model")), "")
     write_sla_sheet(wb, sheet_model)
 
     out_path = Path(args.out) if args.out else (
