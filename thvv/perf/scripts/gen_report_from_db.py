@@ -34,8 +34,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_perf_dashboard import _failed_detail, failure_reasons  # noqa: E402
 from sla_eval import (  # noqa: E402
-    DEFAULT_ADMISSION_RATIO, admission_ratio_text, admission_threshold_rows,
-    evaluate_report_row, set_admission_ratio,
+    DEFAULT_ADMISSION_RATIO, admission_model_key, admission_ratio_text,
+    admission_threshold_rows, evaluate_report_row, set_admission_ratio,
 )
 
 
@@ -572,8 +572,9 @@ def main():
             set_admission_ratio(args.admission_ratio)
         except ValueError as exc:
             ap.error(str(exc))
-    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}"
-          f"｜准入模型 = {args.admission_model or args.model or '(取 db 内模型名)'}")
+    sla_model = args.admission_model or args.model
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}｜准入模型 = {sla_model or '(逐行取 db 内模型名)'}"
+          f"｜命中准入表 = {admission_model_key(sla_model) or ('否（仅判成功率）' if sla_model else '逐行判断')}")
 
     root = Path(args.results_dir)
     runs = find_run_dirs(root)

@@ -33,8 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sla_eval import (  # noqa: E402
     DEFAULT_ADMISSION_RATIO, FIELD_AVG_RATE, FIELD_AVG_TTFT,
     FIELD_CACHE_HIT, FIELD_P5_RATE, FIELD_P50_RATE, FIELD_P50_TTFT,
-    FIELD_P90_TTFT, FIELD_P95_TTFT, FIELD_SUCCESS, admission_ratio_text,
-    evaluate_report_row, set_admission_ratio,
+    FIELD_P90_TTFT, FIELD_P95_TTFT, FIELD_SUCCESS, admission_model_key,
+    admission_ratio_text, evaluate_report_row, set_admission_ratio,
 )
 
 
@@ -755,8 +755,10 @@ def main():
             set_admission_ratio(args.admission_ratio)
         except ValueError as exc:
             raise SystemExit(str(exc))
-    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}"
-          f"｜准入模型 = {args.admission_model or args.model or '-'}")
+    sla_model = args.admission_model or args.model
+    hit_key = admission_model_key(sla_model)
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}｜准入模型 = {sla_model or '-'}"
+          f"｜命中准入表 = {hit_key or '否（仅判成功率）'}")
 
     root = args.run_dir or args.results_dir
     if not os.path.isdir(root):
