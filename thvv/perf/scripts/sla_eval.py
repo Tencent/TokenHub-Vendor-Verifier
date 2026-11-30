@@ -467,6 +467,7 @@ _ADMISSION_KEYS = (
     "glm-5.3-flashx",
     "glm-5.3-flash",
     "glm-5.3",
+    "glm-5.4",
     "deepseek-v4.1-flash",
 )
 
@@ -672,7 +673,7 @@ def evaluate_report_row(
     绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
     命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-    deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
+    glm-5.4 / deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
     model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
     按规范化后精确相等匹配，不做接入点名包含匹配。
 
