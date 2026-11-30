@@ -232,7 +232,7 @@ SLA判定标准 sheet：各档位 TTFT P50/P90 阈值 + Avg Rate 下限，便于
 > 档位按该行实测 `Avg Prompt Tokens` 归档；不在 1K~256K 区间（如 512k/1m 超长档）只记录提示、不参与判定。
 
 > **准入比例可配**：命中准入表的模型（kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-> deepseek-v4.1-flash）走上下文分桶准入，TPS（实测/基准）与 TTFT（基准/实测）均需 ≥ `ADMISSION_RATIO`。
+> glm-5.4 / deepseek-v4.1-flash）走上下文分桶准入，TPS（实测/基准）与 TTFT（基准/实测）均需 ≥ `ADMISSION_RATIO`。
 > 默认 60%，可用环境变量 `ADMISSION_RATIO=0.6` / `60` / `60%` 覆盖，也可给报告脚本传
 > `--admission-ratio 70`。流水线链路：官方流水线 11768664 的 `ADMISSION_RATIO` 入参 →
 > 性能子流水线 12000371 → `thvv/perf/run.sh` → 两份报告。

@@ -472,6 +472,11 @@ _ADMISSION_TABLES: Dict[str, Dict[str, Tuple[float, float, float, float]]] = {
         "128_200k": (96.9, 52.1, 2.53, 6.88),
         "200k_1m": (101.2, 50.3, 3.45, 10.22),
     },
+    "glm-5.4": {
+        "le_128k": (94.7, 59.4, 2.34, 5.99),
+        "128_200k": (94.6, 61.0, 2.92, 7.71),
+        "200k_1m": (95.0, 61.5, 3.80, 11.32),
+    },
     # 标准名；deepseek-v4.1-flash-1017 这类带后缀的名字需通过 ADMISSION_MODEL 指定本键
     "deepseek-v4.1-flash": {
         "le_128k": (221.4, 138.0, 1.05, 1.98),
@@ -501,6 +506,7 @@ _ADMISSION_KEYS = (
     "glm-5.3-flashx",
     "glm-5.3-flash",
     "glm-5.3",
+    "glm-5.4",
     "deepseek-v4.1-flash",
 )
 
@@ -706,7 +712,7 @@ def evaluate_report_row(
     绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
     命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-    deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
+    glm-5.4 / deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
     model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
     按规范化后精确相等匹配，不做接入点名包含匹配。
 
