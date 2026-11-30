@@ -33,10 +33,19 @@
 #   ADMISSION_MODEL     准入判定用的标准模型名（如 glm-5.3-flash）；缺省依次回退
 #                       TARGET_MODEL、MODEL_NAME。准入表只做精确匹配，接入点名
 #                       或带版本后缀的名字必须用这个变量指定标准名。
-#   WARMUP_NUM          每次测量前的预热条数（默认 4，不计入结果统计）。
-#                       每档数据集是 4 组公共前缀轮转取样本，4 条正好各预热一组，
-#                       消除 1 并发档位被冷启动摊薄的问题（输入越长影响越大）；
+#   WARMUP_NUM          每次测量前的预热条数（默认 8 = 4 组前缀 × 2 轮，不计入统计）。
+#                       每档数据集是 4 组公共前缀轮转取样本：第一轮 4 条把 4 组各建一次
+#                       缓存，第二轮在「本该命中」的状态下复核，覆盖服务端缓存写入有延迟
+#                       的情况（实测 glm-5.3 前两次请求 cached_tokens=0，第 3 次才命中）。
 #                       设 0 关闭，需要测冷启动成本时用。
+#   WARMUP_TOKEN_BUDGET 预热 token 预算（默认 2000000）。按档位单条 prompt 长度裁剪实际
+#                       预热条数，超长档不被 8 条翻倍（512k 档会回落到 4 条 = 4 组各一次），
+#                       低档位不受影响仍跑满 WARMUP_NUM。设 0 关闭裁剪。
+#   WARMUP_MAX_TOKENS   预热请求的 max_tokens（默认 1）。预热只需要 prefill 把缓存建好，
+#                       不需要生成答案：实测 --max-tokens 4096 时每条预热白输出
+#                       1500~2800 tokens、单条 11~16s，压到 1 后只剩 TTFT（1~2s）。
+#                       由 scripts/warmup_short.py 在预热 phase 内临时替换、结束恢复，
+#                       正式测量不受影响。设 0 关闭（预热沿用正式参数）。
 #   DATASET_TOKENIZER   超长档位（512k/1m）计数/过滤用的分词器，默认 zai-org/GLM-4.6
 #                       （与数据集构建一致）。仅影响 512k/1m，其它档位仍按 TOKENIZER/MODEL_NAME。
 #                       未设置时若显式设置了 TOKENIZER，则这两档沿用该 TOKENIZER。
@@ -165,12 +174,66 @@ perf_report_xlsx_name() {
 # evalscope 按行轮转取样本，前 4 条正好各命中一个前缀组、全是「首访」→ 冷启动。
 # 1 并发档位只跑 20 条，这 4 条冷请求的 prefill 成本会直接摊进平均值并随输入变长放大
 # （512k 实测：剔除后 outTPS 130.6→140.7，正好等于 8 并发的单流 140.5）。
-# 默认 4 = 前缀组数，正好把 4 组各预热一次；设 0 关闭（需要观察冷启动成本时用）。
-WARMUP_NUM="${WARMUP_NUM:-4}"
+# 默认 8 = 前缀组数(4) × 2 轮：第一轮建缓存，第二轮在命中状态下复核，用来兜住
+# 「缓存写入有延迟」——实测 glm-5.3 前两次请求 cached_tokens=0、第 3 次才命中，
+# 只预热一轮时首条正式请求仍可能落在未生效窗口里。设 0 关闭（观察冷启动成本时用）。
+WARMUP_NUM="${WARMUP_NUM:-8}"
 if [[ ! "$WARMUP_NUM" =~ ^[0-9]+$ ]]; then
     echo "[fail] WARMUP_NUM 必须是非负整数（预热条数），当前: $WARMUP_NUM" >&2
     exit 1
 fi
+
+# 预热 token 预算：避免超长档被 8 条翻倍（512k 一条预热就是 ~50 万 tokens prefill）。
+# 按档位单条 prompt 的 token 量级裁剪条数，下限仍是「4 组各预热一次」；设 0 关闭裁剪。
+WARMUP_TOKEN_BUDGET="${WARMUP_TOKEN_BUDGET:-2000000}"
+if [[ ! "$WARMUP_TOKEN_BUDGET" =~ ^[0-9]+$ ]]; then
+    echo "[fail] WARMUP_TOKEN_BUDGET 必须是非负整数（预热 token 预算），当前: $WARMUP_TOKEN_BUDGET" >&2
+    exit 1
+fi
+
+# 预热请求的 max_tokens：默认 1，只 prefill 不 decode（见 scripts/warmup_short.py）。
+# 设 0 关闭，预热沿用正式参数（等同旧行为，每条会完整生成答案）。
+WARMUP_MAX_TOKENS="${WARMUP_MAX_TOKENS:-1}"
+if [[ ! "$WARMUP_MAX_TOKENS" =~ ^[0-9]+$ ]]; then
+    echo "[fail] WARMUP_MAX_TOKENS 必须是非负整数，当前: $WARMUP_MAX_TOKENS" >&2
+    exit 1
+fi
+export WARMUP_MAX_TOKENS
+
+# 档位单条 prompt 的 token 量级（用于预热预算裁剪）
+bucket_prompt_tokens() {
+    case "$1" in
+        1k)   echo 1024 ;;
+        9k)   echo 9216 ;;
+        16k)  echo 16384 ;;
+        32k)  echo 32768 ;;
+        64k)  echo 65536 ;;
+        128k) echo 131072 ;;
+        200k) echo 204800 ;;
+        512k) echo 524288 ;;
+        1m)   echo 1048576 ;;
+        *)    echo 0 ;;
+    esac
+}
+
+# 实际预热条数：WARMUP_NUM 与 token 预算取小，但不少于「4 组各一次」（用户显式设更小则尊重）
+warmup_for() {
+    local bucket="$1"
+    local n="$WARMUP_NUM"
+    [[ "$n" -eq 0 ]] && { echo 0; return; }
+    [[ "$WARMUP_TOKEN_BUDGET" -eq 0 ]] && { echo "$n"; return; }
+
+    local per; per=$(bucket_prompt_tokens "$bucket")
+    [[ "$per" -le 0 ]] && { echo "$n"; return; }
+
+    local floor=4
+    [[ "$n" -lt 4 ]] && floor="$n"
+
+    local by_budget=$(( WARMUP_TOKEN_BUDGET / per ))
+    [[ "$by_budget" -lt "$floor" ]] && by_budget="$floor"
+    [[ "$by_budget" -lt "$n" ]] && n="$by_budget"
+    echo "$n"
+}
 
 # 保存用户在 .env 中显式设置的 TOKENIZER（如果没设则为空）
 _TOKENIZER_USER="${TOKENIZER:-}"
@@ -390,7 +453,8 @@ cmd_bench() {
     local out="results/perf-${bucket}-${ts}"
     mkdir -p "$out"
 
-    echo "[bench] model=$MODEL_NAME bucket=$bucket parallel=$p number=$n warmup=$WARMUP_NUM"
+    local wn; wn=$(warmup_for "$bucket")
+    echo "[bench] model=$MODEL_NAME bucket=$bucket parallel=$p number=$n warmup=$wn warmup_max_tokens=$WARMUP_MAX_TOKENS"
     echo "        url=$API_URL"
     echo "        tokenizer=$tok"
     echo "        out=$out"
@@ -407,7 +471,7 @@ cmd_bench() {
         --dataset-path "$ds" \
         --min-prompt-length "$minlen" --max-prompt-length "$maxlen" \
         --max-tokens 4096 --multi-turn --max-turns 1 \
-        --warmup-num "$WARMUP_NUM" \
+        --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
         --outputs-dir "$out" --no-timestamp --no-test-connection \
         2>&1 | tee "$out/run.log"
@@ -603,7 +667,8 @@ cmd_bench_all() {
             local out="results/perf-${label}-${run_ts}"
             mkdir -p "$out"
 
-            tlog "[bench] model=$MODEL_NAME bucket=$label parallel=$p number=$n warmup=$WARMUP_NUM"
+            local wn; wn=$(warmup_for "$label")
+            tlog "[bench] model=$MODEL_NAME bucket=$label parallel=$p number=$n warmup=$wn warmup_max_tokens=$WARMUP_MAX_TOKENS"
             tlog "        out=$out"
 
             # stdbuf 让 evalscope 输出无缓冲，tee 同时写日志和控制台（QCI 可实时看到进度）
@@ -618,7 +683,7 @@ cmd_bench_all() {
         --dataset-path "$ds" \
         --min-prompt-length "$minlen" --max-prompt-length "$maxlen" \
         --max-tokens 4096 --multi-turn --max-turns 1 \
-        --warmup-num "$WARMUP_NUM" \
+        --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
         --outputs-dir "$out" --no-timestamp --no-test-connection \
         2>&1 | tee "$out/run.log" &

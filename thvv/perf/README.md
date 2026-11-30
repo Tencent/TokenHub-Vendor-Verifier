@@ -151,21 +151,63 @@ TPM_BUDGET=10000000 bash run.sh bench-all           # 额外叠加 TPM 预算（
 > 启动后进程在后台运行，会打印 PID 和日志路径。
 > 使用 `tail -f results/perf-*-*/run.log` 跟踪进度。
 
-#### 预热（`WARMUP_NUM`，默认 4）
+#### 预热（`WARMUP_NUM`，默认 8；超长档按 token 预算回落）
 
 每个档位 / 并发阶梯正式测量前，先发 `WARMUP_NUM` 条请求把服务端 prefix cache 建好，
 这 N 条**不进任何统计**（evalscope `--warmup-num`：日志里是独立的 `Warmup[...]` 进度条，
 不落 `benchmark_data.db`，报告与缓存命中率都不含它们）。
 
-为什么默认 4：每档数据集按「4 组公共前缀轮转」排列（见 `datasets_clean/META.json` 的
+为什么需要：每档数据集按「4 组公共前缀轮转」排列（见 `datasets_clean/META.json` 的
 `design` 字段），前 4 条正好各是一次前缀组首访，全是冷请求。不预热时这 4 条直接摊进
 平均值，且输入越长摊得越狠——实测 512k / 并发 1（20 条请求）outTPS 130.6，剔除这 4 条
 后 140.7，与并发 8 的单流 140.5 对齐；1k~200k 档影响 ≤2%。
 
+为什么默认 8（= 4 组 × 2 轮）：只预热一轮时，4 条请求自己是「缓存写入者」，未必吃到命中；
+实测 tokenhub 上 `glm-5.3` 前两次请求 `cached_tokens=0`、第 3 次才命中，说明缓存生效有滞后，
+一轮预热后首条正式请求仍可能落在未生效窗口里。第二轮在「本该命中」的状态下复核，
+把这个窗口也覆盖掉。
+
+超长档的代价是真实的，所以有 `WARMUP_TOKEN_BUDGET`（默认 2000000 tokens）按档位裁剪：
+
+| 档位 | 8 条预热 ≈ 预填 token | 实际条数 | 实付预填 |
+|---|---|---|---|
+| 1k~200k | 8k ~ 1.6M | 8（跑满） | 8k ~ 1.6M |
+| 512k | 4.2M | 4（回落，4 组各一次） | ≈ 2.1M |
+| 1m | 8.4M | 4（同上，1m 默认不跑） | ≈ 4.2M |
+
+##### 预热只 prefill，不生成答案（`WARMUP_MAX_TOKENS`，默认 1）
+
+evalscope 的 warmup 只是把请求标记为「不计入统计」，请求体仍沿用正式参数，所以每条预热会
+**完整生成一遍答案**。实测 `--max-tokens 4096` 下模型输出 1500~2800 tokens、单条 11~16s，
+而 TTFT 只有 0.15~1.1s —— 8 条串行白烧 1.5~2 分钟/测量点，`bench-all` 的每个 p=1 阶梯都要烧一次。
+
+预热的目的只是让服务端把前缀的 KV 缓存建好，不需要输出内容，所以在预热 phase 内把
+`max_tokens` 临时压到 1（`scripts/warmup_short.py`，phase 结束 `finally` 恢复，正式测量不受影响）：
+
+| 预热参数 | 单条耗时（1k 档实测） | 2 条预热 | 8 条串行 |
+|---|---|---|---|
+| 沿用 4096 | 11~16s | ~30s | 1.5~2.2 min |
+| `max_tokens=1`（默认） | **0.55~0.70s** | **1.2s** | 5~6s |
+
+真机验证（deepseek-flash / 1k / p=1 / `--warmup-num 2`）：两条预热都是 `max_tokens=1`、
+0.70s 与 0.55s，紧随其后的正式请求仍是 `max_tokens=4096`、9.71s，统计里只有正式那条。
+
 ```bash
-WARMUP_NUM=8 bash run.sh bench 512k 60 8   # 多预热一轮（8 条）
-WARMUP_NUM=0 bash run.sh bench 512k 20 1   # 关掉，专门量冷启动成本
+bash run.sh bench 128k 500 32                              # 默认：8 条，预热 max_tokens=1
+WARMUP_TOKEN_BUDGET=0 bash run.sh bench 512k 60 8          # 关掉裁剪，512k 也跑 8 条
+WARMUP_NUM=16 bash run.sh bench 32k 500 32                 # 手动加量
+WARMUP_MAX_TOKENS=0 bash run.sh bench 9k 100 8             # 预热沿用正式参数（旧行为）
+WARMUP_NUM=0 bash run.sh bench 512k 20 1                   # 关掉预热，专门量冷启动成本
 ```
+
+> 副作用：预热请求的输出从 2000+ tokens 变成 1 token，`completion_tokens` 相关的供应商计费
+> 也同步减少（预热本来就不该产生业务输出）。若某供应商要求 `max_tokens` 必须 ≥ 某值，
+> 用 `WARMUP_MAX_TOKENS` 给个更大的数即可。
+
+
+> 注意：预热只消除「测试脚本自己的首访偏差」，**不做任何路由干预**（不注入 session 头）。
+> 若供应商实例间缓存不共享，预热只能保证每组有 1 条请求把缓存写进它命中的那个实例；
+> 这类问题应该作为网关/供应商缺陷单独上报，而不是靠亲和手段美化命中率。
 
 ### 6. 报告
 

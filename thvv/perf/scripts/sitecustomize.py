@@ -47,3 +47,12 @@ else:
         return _orig(tokenizer, messages, add_generation_prompt)
 
     _u.tokenize_chat_messages = _patched
+
+# 预热阶段只 prefill：把预热请求的 max_tokens 临时压到 1（WARMUP_MAX_TOKENS，默认 1）。
+# 默认启用；WARMUP_MAX_TOKENS=0 关闭，沿用正式参数（详见 warmup_short.py）。
+try:
+    from warmup_short import install_if_enabled as _install_warmup_short
+except Exception:  # 模块不存在时跳过
+    pass
+else:
+    _install_warmup_short()
