@@ -445,6 +445,7 @@ def admission_ratio_text() -> str:
     """给报告文案用：0.6 → "60%"、"0.55" → "55%"、0.625 → "62.5%"。"""
     return f"{ADMISSION_RATIO * 100:g}%"
 # (tps_p50, tps_p5, ttft_p50_s, ttft_p95_s)
+# 2026-12-01 原厂实测分桶值。页头汇总不入库；KV 命中只展示，不进这张表。
 _ADMISSION_TABLES = {}# 数据集设计命中率（%）。与 build_hot_dataset.HIT_RATIO 一致。
 _KV_DESIGN_PCT = {
     "1k": 33.3,
