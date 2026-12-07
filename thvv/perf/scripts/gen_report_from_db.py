@@ -500,7 +500,8 @@ def write_sla_sheet(wb, model: str = ""):
     ws.cell(row=2, column=2, value=(
         "绝对阈值里 Avg TTFT、P90 TTFT、Avg Rate > 30 t/s 暂不参与标红。"
         "成功率不到 100% 仍整行标红。"
-        "kimi-k3、kimi-k3.1-pro、glm-5.3-flashx、glm-5.3-flash、glm-5.3、glm-5.4、deepseek-v4.1-flash 另按分桶基准的 "
+        "kimi-k3、kimi-k3.1-pro、glm-5.3-flashx、glm-5.3-flash、glm-5.3、glm-5.4、"
+        "deepseek-v4.1-flash、hy4-flash、hy4、minimax-m4 另按分桶基准的 "
         f"{admission_ratio_text()} 标红。"
     ))
     ws.column_dimensions["A"].width = 14

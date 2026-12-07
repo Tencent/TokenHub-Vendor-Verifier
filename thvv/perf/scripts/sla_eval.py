@@ -445,7 +445,8 @@ def admission_ratio_text() -> str:
     """给报告文案用：0.6 → "60%"、"0.55" → "55%"、0.625 → "62.5%"。"""
     return f"{ADMISSION_RATIO * 100:g}%"
 # (tps_p50, tps_p5, ttft_p50_s, ttft_p95_s)
-# 2026-12-01 原厂实测分桶值。页头汇总不入库；KV 命中只展示，不进这张表。
+# 2026-12-07 原厂实测分桶值。页头汇总不入库；KV 命中只展示，不进这张表。
+# kimi-k3、glm-5.3-flashx 本次没有新实测，仍用 2026-12-01 的值。
 _ADMISSION_TABLES = {}# 数据集设计命中率（%）。与 build_hot_dataset.HIT_RATIO 一致。
 _KV_DESIGN_PCT = {
     "1k": 33.3,
@@ -470,6 +471,9 @@ _ADMISSION_KEYS = (
     "glm-5.3",
     "glm-5.4",
     "deepseek-v4.1-flash",
+    "hy4-flash",
+    "hy4",
+    "minimax-m4",
 )
 
 
@@ -674,7 +678,8 @@ def evaluate_report_row(
     绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
     命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-    glm-5.4 / deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
+    glm-5.4 / deepseek-v4.1-flash / hy4-flash / hy4 / minimax-m4 时改走分桶准入
+    （相对基准 ≥ 准入比例）。
     model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
     按规范化后精确相等匹配，不做接入点名包含匹配。
 
