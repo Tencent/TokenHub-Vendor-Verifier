@@ -242,52 +242,177 @@ def _decode_response_messages(raw: Any) -> List[Any]:
     return []
 
 
-# 状态码 → 原因分类；非 4xx/5xx 走文本兜底
+# 状态码 → 原因分类。2xx 不算失败原因：外层 HTTP 200 后流里仍可能写入限流。
 _STATUS_LABELS = {
     429: "限流",
     408: "超时", 504: "超时", 502: "服务端错误",
     503: "服务端错误", 500: "服务端错误", 501: "服务端错误",
 }
+# 限流短语先于连接/超时匹配。裸 "connection" 会命中正文，只认传输层报错。
+_RATE_LIMIT_PHRASES = (
+    "requestbursttoofast", "bursttoofast", "burst too fast",
+    "too many requests", "rate limit", "ratelimit",
+)
 _TEXT_LABELS = (
-    ("rate limit", "限流"), ("too many requests", "限流"),
     ("timeout", "超时"), ("timed out", "超时"),
-    ("connection", "连接失败"),
+    ("connection reset", "连接失败"), ("connection refused", "连接失败"),
+    ("connection aborted", "连接失败"), ("connection error", "连接失败"),
+    ("connection closed", "连接失败"), ("connect timeout", "连接失败"),
+    ("connectionerror", "连接失败"), ("broken pipe", "连接失败"),
     ("internal server error", "服务端错误"),
     ("bad gateway", "服务端错误"), ("service unavailable", "服务端错误"),
 )
+_STATUS_FIELDS = ("status_code", "http_status", "status", "code")
+_ERROR_CODE_RE = re.compile(
+    r"""["'](?:code|status|status_code|http_status)["']\s*:\s*["']?(4\d\d|5\d\d)\b""",
+    re.I,
+)
+
+
+def _as_http_status(value: Any) -> Optional[int]:
+    """把 429 / "429" 收成 HTTP 状态码。RequestBurstTooFast 这类字符串不是状态码。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if 100 <= value < 600 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            number = int(text)
+            return number if 100 <= number < 600 else None
+    return None
+
+
+def _walk_dicts(obj: Any):
+    if isinstance(obj, dict):
+        yield obj
+        for value in obj.values():
+            yield from _walk_dicts(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from _walk_dicts(value)
+
+
+def _statuses_in(obj: Any) -> List[int]:
+    found: List[int] = []
+    for node in _walk_dicts(obj):
+        for key in _STATUS_FIELDS:
+            number = _as_http_status(node.get(key))
+            if number is not None and number not in found:
+                found.append(number)
+    return found
+
+
+def _pick_status(statuses: List[int]) -> Optional[int]:
+    """4xx/5xx 优先于外层 200，避免流里的 429 被响应头盖住。"""
+    for number in statuses:
+        if number >= 400:
+            return number
+    return statuses[0] if statuses else None
+
+
+def extract_http_status(row: Optional[dict], msgs: Any = None, error_text: str = "") -> str:
+    """从状态列、每一条消息和错误 JSON 里取 HTTP 状态码。"""
+    statuses: List[int] = []
+    if isinstance(row, dict):
+        for key in ("status_code", "http_status"):
+            number = _as_http_status(row.get(key))
+            if number is not None and number not in statuses:
+                statuses.append(number)
+        if not error_text:
+            error_text = str(row.get("error") or "")
+    statuses.extend(n for n in _statuses_in(msgs) if n not in statuses)
+    if error_text:
+        parsed = None
+        stripped = error_text.strip()
+        if stripped[:1] in "[{":
+            try:
+                parsed = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError):
+                parsed = None
+        statuses.extend(n for n in _statuses_in(parsed) if n not in statuses)
+        for match in _ERROR_CODE_RE.finditer(error_text):
+            number = int(match.group(1))
+            if number not in statuses:
+                statuses.append(number)
+    picked = _pick_status(statuses)
+    return str(picked) if picked is not None else ""
+
+
+def _error_frame_text(msgs: Any, error_text: str = "") -> str:
+    """取出限流/错误帧。正常的 reasoning chunk 不算。"""
+    parts: List[str] = []
+
+    def add(text: str) -> None:
+        cleaned = " ".join(str(text).split())
+        if cleaned and cleaned not in parts:
+            parts.append(cleaned)
+
+    if error_text.strip():
+        add(error_text)
+    for node in _walk_dicts(msgs):
+        err = node.get("error")
+        if isinstance(err, str) and err.strip():
+            add(err)
+        elif isinstance(err, (dict, list)):
+            add(json.dumps(err, ensure_ascii=False, default=str))
+        code = node.get("code")
+        if isinstance(code, str) and _as_http_status(code) is None and re.search(r"[A-Za-z]", code):
+            if any(code.lower() in part.lower() for part in parts):
+                continue
+            message = node.get("message") or node.get("msg") or ""
+            add(f"{code} {message}".strip())
+    blob = json.dumps(msgs, ensure_ascii=False, default=str) if msgs else ""
+    haystack = f"{error_text}\n{blob}".lower()
+    if "requestbursttoofast" in haystack and not any("requestbursttoofast" in p.lower() for p in parts):
+        add("RequestBurstTooFast")
+    return " | ".join(parts)
+
+
+def _is_rate_limited(status: Optional[int], focused: str, blob: str) -> bool:
+    if status == 429:
+        return True
+    focused_low = focused.lower()
+    blob_low = blob.lower()
+    if any(phrase in blob_low for phrase in _RATE_LIMIT_PHRASES):
+        return True
+    # "too fast" 只在错误帧里认，避免推理正文里的同词被标成限流。
+    if "too fast" in focused_low:
+        return True
+    return bool(re.search(r"\b429\b", focused_low))
+
+
+def failure_label(row: dict) -> str:
+    """单条失败的错误类型。限流优先于外层 200 和含糊的 connection。"""
+    msgs = _decode_response_messages(row.get("response_messages"))
+    error_text = str(row.get("error") or "")
+    status_text = extract_http_status(row, msgs, error_text)
+    status = int(status_text) if status_text.isdigit() else None
+    focused = _error_frame_text(msgs, error_text)
+    blob = json.dumps(msgs, ensure_ascii=False, default=str) if msgs else ""
+    if _is_rate_limited(status, focused, f"{error_text}\n{blob}"):
+        return "限流"
+    if status in _STATUS_LABELS:
+        return _STATUS_LABELS[status]
+    if status is not None and 400 <= status < 500:
+        return "客户端错误(4xx)"
+    if status is not None and 500 <= status < 600:
+        return "服务端错误"
+    for source in (focused, blob):
+        low = source.lower()
+        for key, label in _TEXT_LABELS:
+            if key in low:
+                return label
+    return "其他"
 
 
 def failure_reasons(rows: List[dict]) -> Counter:
-    """聚合失败原因：先解码取状态码，再按文本兜底。"""
+    """聚合失败原因：先认限流和状态码，再按错误文本兜底。"""
     cnt: Counter = Counter()
-    for r in rows:
-        if int(r.get("success") or 0) == 1:
+    for row in rows:
+        if int(row.get("success") or 0) == 1:
             continue
-        msgs = _decode_response_messages(r.get("response_messages"))
-        status = None
-        for msg in msgs:
-            if isinstance(msg, dict):
-                for key in ("status_code", "http_status", "code"):
-                    v = msg.get(key)
-                    if isinstance(v, int) and 100 <= v < 600:
-                        status = v
-                        break
-                if status:
-                    break
-        if status:
-            label = _STATUS_LABELS.get(status)
-            if label is None:
-                label = "客户端错误(4xx)" if 400 <= status < 500 else "服务端错误"
-            cnt[label] += 1
-            continue
-
-        low = json.dumps(msgs, ensure_ascii=False, default=str).lower()
-        for key, label in _TEXT_LABELS:
-            if key in low:
-                cnt[label] += 1
-                break
-        else:
-            cnt["其他"] += 1
+        cnt[failure_label(row)] += 1
     return cnt
 
 
@@ -672,33 +797,39 @@ def _vendor_request_id(msgs: Any, error_text: str = "") -> str:
 
 
 def _failed_detail(row: dict, bucket: str, parallel: int, no: int) -> dict:
-    """提取单条失败请求的明细，含供应商侧请求 id。"""
-    msgs = _decode_response_messages(row.get("response_messages"))
-    status = ""
-    if msgs and isinstance(msgs[-1], dict):
-        sc = msgs[-1].get("status_code") or msgs[-1].get("http_status")
-        if sc:
-            status = str(sc)
-    if not status and row.get("status_code"):
-        status = str(row["status_code"])
+    """提取单条失败请求的明细，含供应商侧请求 id。
 
-    body = str(row.get("error") or "")
+    详细说明优先写错误帧（如 RequestBurstTooFast），不写开头的 reasoning。
+    响应正文被截断时仍保留这段错误帧。
+    """
+    msgs = _decode_response_messages(row.get("response_messages"))
+    error_text = str(row.get("error") or "")
+    status = extract_http_status(row, msgs, error_text)
+
+    body = error_text
     if not body and msgs:
         try:
             body = json.dumps(msgs, ensure_ascii=False, default=str)
         except Exception:
             body = str(msgs)
 
-    summary = " ".join(body.split())[:140]
+    excerpt = _error_frame_text(msgs, error_text)
+    summary_src = excerpt or body
+    summary = " ".join(summary_src.split())[:300]
+    response = body
+    if len(body) > _FAIL_BODY_CHARS:
+        response = body[:_FAIL_BODY_CHARS]
+        if excerpt and excerpt not in response:
+            response += "\n…[截断处之后的错误帧]\n" + excerpt[:_FAIL_BODY_CHARS]
     return {
         "no": no,
         "bucket": bucket,
         "parallel": parallel,
         "status": status,
-        "request_id": _vendor_request_id(msgs, str(row.get("error") or "")),
+        "request_id": _vendor_request_id(msgs, error_text),
         "summary": summary,
         "request": str(row.get("request") or "")[:_FAIL_BODY_CHARS],
-        "response": body[:_FAIL_BODY_CHARS],
+        "response": response,
         "ttft": row.get("first_chunk_latency"),
         "latency": row.get("latency"),
     }

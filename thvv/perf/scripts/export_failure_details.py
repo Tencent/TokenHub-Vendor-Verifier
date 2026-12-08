@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_perf_dashboard import _vendor_request_id  # noqa: E402
+from gen_perf_dashboard import _vendor_request_id, extract_http_status  # noqa: E402
 
 
 def _log(msg: str) -> None:
@@ -73,19 +73,8 @@ def _response_to_text(resp_msgs: list) -> str:
 
 
 def _http_status(row: dict, resp_msgs: list, err_text: str) -> str:
-    """提取 HTTP 状态码。"""
-    sc = row.get("status_code") or row.get("http_status")
-    if sc:
-        return str(sc)
-    if resp_msgs and isinstance(resp_msgs[-1], dict):
-        sc = resp_msgs[-1].get("status_code") or resp_msgs[-1].get("http_status")
-        if sc:
-            return str(sc)
-    # 从错误文本提取 HTTP 状态码
-    m = re.search(r"\b(\d{3})\b", err_text)
-    if m:
-        return m.group(1)
-    return ""
+    """提取 HTTP 状态码，与性能报告同一套逻辑。"""
+    return extract_http_status(row, resp_msgs, err_text)
 
 
 def find_run_dirs(results_root: Path) -> list[tuple[str, Path, str, str, int]]:
