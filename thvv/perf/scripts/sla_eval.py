@@ -491,13 +491,25 @@ def _norm_model_name(name: Optional[str]) -> str:
     return (name or "").lower().replace("_", "").replace("-", "")
 
 
+# 整名别名 → 标准模型名。只做规范化后的精确相等，不做包含匹配。
+# deepseek-flash 使用 deepseek-v4.1-flash 的分桶基准。
+_ADMISSION_ALIASES = {
+    "deepseek-flash": "deepseek-v4.1-flash",
+}
+
 # 规范化后精确匹配：准入判定必须拿标准模型名（流水线的 TARGET_MODEL），
-# 不再从接入点名里做包含匹配。
+# 不再从接入点名里做包含匹配。别名整名命中后落到标准名的基准。
 _ADMISSION_KEY_INDEX = {_norm_model_name(key): key for key in _ADMISSION_KEYS}
+for _alias, _canon in _ADMISSION_ALIASES.items():
+    _ADMISSION_KEY_INDEX[_norm_model_name(_alias)] = _canon
 
 
 def admission_model_key(model: Optional[str]) -> Optional[str]:
-    """模型名规范化后与准入表精确相等才命中；接入点/别名请传标准模型名。"""
+    """模型名规范化后与准入表或整名别名精确相等才命中。
+
+    deepseek-flash 命中 deepseek-v4.1-flash。带版本后缀的接入点名（如
+    deepseek-v4.1-flash-1017、ep-xxx）不匹配，请传标准模型名。
+    """
     low = _norm_model_name(model)
     if not low:
         return None
@@ -679,9 +691,9 @@ def evaluate_report_row(
 
     命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
     glm-5.4 / deepseek-v4.1-flash / hy4-flash / hy4 / minimax-m4 时改走分桶准入
-    （相对基准 ≥ 准入比例）。
-    model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
-    按规范化后精确相等匹配，不做接入点名包含匹配。
+    （相对基准 ≥ 准入比例）。deepseek-flash 整名映射到 deepseek-v4.1-flash 的基准。
+    model 按规范化后精确相等匹配，不做接入点名包含匹配。带版本后缀的名字
+    （如 deepseek-v4.1-flash-1017）请传标准模型名（TARGET_MODEL / ADMISSION_MODEL）。
 
     返回：
       {"tier", "pass", "violations": [...], "failed_fields": set(...), "thresholds"}
