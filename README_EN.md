@@ -142,22 +142,23 @@ thvv/eval/results/<provider>-<model>-<timestamp>/
 
 Quality acceptance baselines are defined in [`效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx), with per-model accuracy allowed to float within **±2-4%**:
 
-| Dataset | kimi-k3 | kimi-k3.1-pro | glm-5.3-flash | glm-5.3 | deepseek-v4.1-flash-1017 |
-|------|:---:|:---:|:---:|:---:|:---:|
-| ~~AIME2026~~ (deprecated, use ArXiv-Math) | ~~95~~ | ~~99.58~~ | ~~93.75~~ | ~~93.12~~ | ~~98.96~~ |
-| HLE | 44 | 52.00 | 29.24 | 40.18 | 38.32 |
-| MMLU_Pro | 89.52 | 90.44 | 87.58 | 88.08 | 88.17 |
-| Simple_QA | 46.1 | 60.73 | 34.56 | 39.37 | 44.06 |
-| GPQA-Diamond | 92.76 | 92.93 | 90.4 | 91.08 | 92.09 |
-| LongBench V2 (Short) | 72.22 | 72.22 | 67.6 | 67.58 | 71.67 |
-| τ²-Bench · 智慧零售 retail | 82.22 | 81.23 | 88.6 | 88.38 | 78.07 |
-| τ²-Bench · 电力技术支持 telecom | 71.53 | 86.45 | 98.25 | 94.21 | 95.44 |
-| τ²-Bench · 航空客服 airline | 66.52 | 66.40 | 86 | 70 | 66 |
-| τ²-Bench · OVERALL | 75.02 | 80.51 | 92.09 | 87.2 | 83.02 |
-| LIVE-CODE-BENCH | 93.18 | 94.77 | 87.46 | 91.28 | 92.8 |
-| SWE-bench_Verified_Mini_Agentic | - | 85.42 | 81.63 | 88 | 84 |
+| Dataset | kimi-k3 | kimi-k3.1-pro | glm-5.3-flash | glm-5.3 | deepseek-v4.1-flash-1017 | deepseek-flash |
+| ------ | :---: | :---: | :---: | :---: | :---: | :---: |
+| ~~AIME2026~~ (deprecated, use ArXiv-Math) | ~~95~~ | ~~99.58~~ | ~~93.75~~ | ~~93.12~~ | ~~98.96~~ | ~~98.96~~ |
+| HLE | 44 | 52.00 | 29.24 | 40.18 | 38.32 | 38.32 |
+| MMLU_Pro | 89.52 | 90.44 | 87.58 | 88.08 | 88.17 | 88.17 |
+| Simple_QA | 46.1 | 60.73 | 34.56 | 39.37 | 44.06 | 44.06 |
+| GPQA-Diamond | 92.76 | 92.93 | 90.4 | 91.08 | 92.09 | 92.09 |
+| LongBench V2 (Short) | 72.22 | 72.22 | 67.6 | 67.58 | 71.67 | 71.67 |
+| τ²-Bench · 智慧零售 retail | 82.22 | 81.23 | 88.6 | 88.38 | 78.07 | 78.07 |
+| τ²-Bench · 电力技术支持 telecom | 71.53 | 86.45 | 98.25 | 94.21 | 95.44 | 95.44 |
+| τ²-Bench · 航空客服 airline | 66.52 | 66.40 | 86 | 70 | 66 | 66 |
+| τ²-Bench · OVERALL | 75.02 | 80.51 | 92.09 | 87.2 | 83.02 | 83.02 |
+| LIVE-CODE-BENCH | 93.18 | 94.77 | 87.46 | 91.28 | 92.8 | 92.8 |
+| SWE-bench_Verified_Mini_Agentic | - | 85.42 | 81.63 | 88 | 84 | 84 |
 
 > "-" means the model did not provide a result for that dataset; see `thvv/eval/效果验收标准.xlsx` for details.
+> The `deepseek-flash` column is copied from `deepseek-v4.1-flash-1017`: both are the same 2026-12-15 vendor baseline (pipeline 12077650, build 253991016, endpoint `api.deepseek.com`, model `deepseek-flash`).
 
 ---
 

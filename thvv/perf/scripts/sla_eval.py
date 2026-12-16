@@ -33,15 +33,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
+import sys
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # 档位定义（单位：token）——上界取"不含"口径，便于用 lo <= x < hi 判定
 # ---------------------------------------------------------------------------
-TIERS: List[Tuple[str, int, int, Dict[str, float]]] = [
+TIERS: list[tuple[str, int, int, dict[str, float]]] = [
     # (tier_name, lo_inclusive, hi_exclusive, {"p50": TTFT阈值秒, "p90": TTFT阈值秒})
     ("<4K",   1_000,   4_000,   {"p50": 2.0,  "p90": 5.0}),
     ("<8K",   4_000,   8_000,   {"p50": 2.5,  "p90": 5.0}),
@@ -56,7 +55,7 @@ RATE_MIN_TOKENS_PER_SEC = 30.0   # avg_token_rates 必须 > 30
 ABSOLUTE_SLA_ENABLED = False
 
 
-def classify_tier(avg_prompt_tokens: Optional[float]) -> Optional[str]:
+def classify_tier(avg_prompt_tokens: float | None) -> str | None:
     """按 avg_prompt_tokens 归档。越界（< 1K 或 ≥ 256K）返回 None。"""
     if avg_prompt_tokens is None:
         return None
@@ -70,7 +69,7 @@ def classify_tier(avg_prompt_tokens: Optional[float]) -> Optional[str]:
     return None
 
 
-def get_tier_thresholds(tier: Optional[str]) -> Dict[str, float]:
+def get_tier_thresholds(tier: str | None) -> dict[str, float]:
     """返回该档位的 TTFT P50/P90 阈值；未知档位给出放行值（不参与 SLA 判定）。"""
     if tier is None:
         return {"p50": float("inf"), "p90": float("inf")}
@@ -97,7 +96,7 @@ def _safe_get(d: Any, *path, default=None):
 def evaluate_sla(
     aggregated_json: Path,
     user_tpm_quota: int = 5_000_000,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     读取矩阵压测聚合 JSON，输出 SLA 评估结果。
 
@@ -106,7 +105,7 @@ def evaluate_sla(
           "user_tpm_quota": int,
           "per_row_pass":        [bool, ...],           # 与 rows 一一对应
           "per_row_violations":  [[str, ...], ...],     # 每行的不达标原因列表
-          "per_row_tier":        [Optional[str], ...],  # 每行的档位
+          "per_row_tier":        [str | None, ...],  # 每行的档位
           "tier_summary": [
               {"tier": "<4K", "row_indices": [1, 3],
                "p50_ttfb_all": 1.8, "p90_ttfb_all": 4.5,
@@ -118,14 +117,14 @@ def evaluate_sla(
         }
     """
     data = json.loads(Path(aggregated_json).read_text(encoding="utf-8"))
-    rows: List[Dict[str, Any]] = data.get("rows", []) or []
+    rows: list[dict[str, Any]] = data.get("rows", []) or []
 
-    per_row_pass: List[bool] = []
-    per_row_violations: List[List[str]] = []
-    per_row_tier: List[Optional[str]] = []
+    per_row_pass: list[bool] = []
+    per_row_violations: list[list[str]] = []
+    per_row_tier: list[str | None] = []
 
     # 按档位收集 TTFB 采样，用于档位级合并统计
-    tier_bucket: Dict[str, Dict[str, List[float]]] = {
+    tier_bucket: dict[str, dict[str, list[float]]] = {
         name: {"avg_ttfb": [], "p50_ttfb": [], "p90_ttfb": [], "row_indices": []}
         for name, _lo, _hi, _th in TIERS
     }
@@ -138,7 +137,7 @@ def evaluate_sla(
         tier = classify_tier(avg_prompt)
         per_row_tier.append(tier)
 
-        violations: List[str] = []
+        violations: list[str] = []
 
         # 前置门槛：成功率必须 100%
         if success_rate_f + 1e-9 < 1.0:
@@ -191,7 +190,7 @@ def evaluate_sla(
 
     # 档位级合并统计（简化实现：取每轮 p50/p90 的平均作为"合并 P50/P90"近似值；
     # 如果后续 matrix_runner 提供原始 samples 列表，可在此替换为真正的合并分位数）
-    tier_summary: List[Dict[str, Any]] = []
+    tier_summary: list[dict[str, Any]] = []
     for name, _lo, _hi, th in TIERS:
         bucket = tier_bucket[name]
         if not bucket["row_indices"]:
@@ -230,7 +229,7 @@ def evaluate_sla(
 # ---------------------------------------------------------------------------
 # evalscope 适配层（v3.x，对接 model_perf_evalscope/setup_and_run.sh run-all 产物）
 # ---------------------------------------------------------------------------
-def _build_aggregated_from_evalscope_group(group_dir: Path) -> Dict[str, Any]:
+def _build_aggregated_from_evalscope_group(group_dir: Path) -> dict[str, Any]:
     """把 evalscope `_group_<RUN_GROUP>/` 下每档 `benchmark_summary.json` +
     `benchmark_percentile.json` 装配成与 matrix_aggregated.json 等价的内存结构，
     然后直接喂给现成的 `evaluate_sla()` 复用 6 档 TTFT/吞吐/TPM 评估器。
@@ -251,7 +250,7 @@ def _build_aggregated_from_evalscope_group(group_dir: Path) -> Dict[str, Any]:
     if not group_dir.is_dir():
         raise FileNotFoundError(f"evalscope group dir not found: {group_dir}")
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     # 直接 follow symlink，按运行时间排序保持稳定
     run_dirs = sorted(
         [p for p in group_dir.iterdir()
@@ -274,8 +273,8 @@ def _build_aggregated_from_evalscope_group(group_dir: Path) -> Dict[str, Any]:
             continue
 
         pct_path = bench_summary.parent / "benchmark_percentile.json"
-        p50_ttft_s: Optional[float] = None
-        p90_ttft_s: Optional[float] = None
+        p50_ttft_s: float | None = None
+        p90_ttft_s: float | None = None
         if pct_path.is_file():
             try:
                 pct_list = json.loads(pct_path.read_text(encoding="utf-8")) or []
@@ -339,7 +338,7 @@ def _build_aggregated_from_evalscope_group(group_dir: Path) -> Dict[str, Any]:
 def evaluate_sla_from_evalscope_group(
     group_dir: Path,
     user_tpm_quota: int = 5_000_000,
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """一站式：扫描 evalscope group 目录 → 装配 aggregated → 跑 SLA。
     返回 (aggregated_dict, sla_result_dict)；调用方决定要不要落盘。
     """
@@ -384,7 +383,7 @@ SLA_FIELDS = (FIELD_SUCCESS, FIELD_AVG_TTFT, FIELD_P90_TTFT, FIELD_AVG_RATE)
 DEFAULT_ADMISSION_RATIO = 0.60
 
 
-def parse_admission_ratio(raw: Any) -> Optional[float]:
+def parse_admission_ratio(raw: Any) -> float | None:
     """把 0.6 / "0.6" / "60" / "60%" 统一成小数比例；非法返回 None。
 
     口径：带 % 按百分数；不带 % 时 >1 视为百分数、≤1 视为小数。
@@ -471,13 +470,14 @@ _ADMISSION_KEYS = (
     "glm-5.3",
     "glm-5.4",
     "deepseek-v4.1-flash",
+    "deepseek-flash",
     "hy4-flash",
     "hy4",
     "minimax-m4",
 )
 
 
-def _bucket_tokens(bucket: Optional[str]) -> int:
+def _bucket_tokens(bucket: str | None) -> int:
     import re
     m = re.fullmatch(r"(\d+)([km])", (bucket or "").strip().lower())
     if not m:
@@ -486,29 +486,21 @@ def _bucket_tokens(bucket: Optional[str]) -> int:
     return n * (1024 if m.group(2) == "k" else 1024 * 1024)
 
 
-def _norm_model_name(name: Optional[str]) -> str:
+def _norm_model_name(name: str | None) -> str:
     """去掉大小写、下划线和横线，只用于容忍写法差异（flash-x / flash_x）。"""
     return (name or "").lower().replace("_", "").replace("-", "")
 
 
-# 整名别名 → 标准模型名。只做规范化后的精确相等，不做包含匹配。
-# deepseek-flash 使用 deepseek-v4.1-flash 的分桶基准。
-_ADMISSION_ALIASES = {
-    "deepseek-flash": "deepseek-v4.1-flash",
-}
-
 # 规范化后精确匹配：准入判定必须拿标准模型名（流水线的 TARGET_MODEL），
-# 不再从接入点名里做包含匹配。别名整名命中后落到标准名的基准。
+# 不再从接入点名里做包含匹配。
 _ADMISSION_KEY_INDEX = {_norm_model_name(key): key for key in _ADMISSION_KEYS}
-for _alias, _canon in _ADMISSION_ALIASES.items():
-    _ADMISSION_KEY_INDEX[_norm_model_name(_alias)] = _canon
 
 
-def admission_model_key(model: Optional[str]) -> Optional[str]:
-    """模型名规范化后与准入表或整名别名精确相等才命中。
+def admission_model_key(model: str | None) -> str | None:
+    """模型名规范化后与准入表精确相等才命中。
 
-    deepseek-flash 命中 deepseek-v4.1-flash。带版本后缀的接入点名（如
-    deepseek-v4.1-flash-1017、ep-xxx）不匹配，请传标准模型名。
+    带版本后缀的接入点名（如 deepseek-v4.1-flash-1017、ep-xxx）不匹配，
+    请传标准模型名。
     """
     low = _norm_model_name(model)
     if not low:
@@ -516,7 +508,7 @@ def admission_model_key(model: Optional[str]) -> Optional[str]:
     return _ADMISSION_KEY_INDEX.get(low)
 
 
-def admission_band(bucket: Optional[str]) -> Optional[str]:
+def admission_band(bucket: str | None) -> str | None:
     n = _bucket_tokens(bucket)
     if n > 1024 * 1024:
         return None
@@ -527,24 +519,24 @@ def admission_band(bucket: Optional[str]) -> Optional[str]:
     return "200k_1m"
 
 
-def _band_label(band: Optional[str]) -> str:
+def _band_label(band: str | None) -> str:
     for key, label in _ADMISSION_BANDS:
         if key == band:
             return label
     return band or ""
 
 
-def kv_design_pct(bucket: Optional[str]) -> Optional[float]:
+def kv_design_pct(bucket: str | None) -> float | None:
     """该压测档位的 KV 设计命中率（百分数）。1m 和无前缀档位返回 None，不判定。"""
     return _KV_DESIGN_PCT.get((bucket or "").strip().lower())
 
 
-def kv_design_rows() -> List[Dict[str, Any]]:
+def kv_design_rows() -> list[dict[str, Any]]:
     """数据集各档 KV 设计命中率，供 SLA 判定标准 sheet。"""
     return [{"bucket": bucket, "kv_pct": pct} for bucket, pct in _KV_DESIGN_PCT.items()]
 
 
-def admission_baseline(model: Optional[str], bucket: Optional[str]) -> Optional[Dict[str, Any]]:
+def admission_baseline(model: str | None, bucket: str | None) -> dict[str, Any] | None:
     key = admission_model_key(model)
     band = admission_band(bucket)
     if key is None or band is None:
@@ -565,7 +557,7 @@ def admission_baseline(model: Optional[str], bucket: Optional[str]) -> Optional[
     }
 
 
-def threshold_rows() -> List[Dict[str, Any]]:
+def threshold_rows() -> list[dict[str, Any]]:
     """验收阈值表（供报告「SLA 判定标准」章节直接渲染）。"""
     return [
         {
@@ -611,19 +603,19 @@ def _check_low(measured, baseline, field, label, violations, failed_fields, band
 
 
 def evaluate_admission_row(
-    model: Optional[str],
-    bucket: Optional[str],
-    p50_rate_tps: Optional[float],
-    p5_rate_tps: Optional[float],
-    p50_ttft_s: Optional[float],
-    p95_ttft_s: Optional[float],
-    cache_hit_ratio: Optional[float],
-) -> Optional[Dict[str, Any]]:
+    model: str | None,
+    bucket: str | None,
+    p50_rate_tps: float | None,
+    p5_rate_tps: float | None,
+    p50_ttft_s: float | None,
+    p95_ttft_s: float | None,
+    cache_hit_ratio: float | None,
+) -> dict[str, Any] | None:
     """命中准入模型时按分桶基准判定；未命中返回 None，调用方走原绝对阈值。"""
     if admission_model_key(model) is None:
         return None
     base = admission_baseline(model, bucket)
-    violations: List[str] = []
+    violations: list[str] = []
     failed_fields: set = set()
     if base is None:
         violations.append(f"档位 {bucket or '-'} 超过 1M，无准入基准（不判定）")
@@ -655,7 +647,7 @@ def evaluate_admission_row(
     }
 
 
-def _mark_success_rate(result: Dict[str, Any], success_rate_f: Optional[float]) -> Dict[str, Any]:
+def _mark_success_rate(result: dict[str, Any], success_rate_f: float | None) -> dict[str, Any]:
     """成功率不到 100% 则整行不达标，成功率单元格进入 failed_fields。"""
     try:
         rate_f = None if success_rate_f is None else float(success_rate_f)
@@ -669,19 +661,19 @@ def _mark_success_rate(result: Dict[str, Any], success_rate_f: Optional[float]) 
 
 
 def evaluate_report_row(
-    avg_prompt_tokens: Optional[float],
-    success_rate_f: Optional[float],
-    avg_ttft_s: Optional[float],
-    p90_ttft_s: Optional[float],
-    avg_rate_tps: Optional[float],
-    model: Optional[str] = None,
-    bucket: Optional[str] = None,
-    p50_ttft_s: Optional[float] = None,
-    p95_ttft_s: Optional[float] = None,
-    p50_rate_tps: Optional[float] = None,
-    p5_rate_tps: Optional[float] = None,
-    cache_hit_ratio: Optional[float] = None,
-) -> Dict[str, Any]:
+    avg_prompt_tokens: float | None,
+    success_rate_f: float | None,
+    avg_ttft_s: float | None,
+    p90_ttft_s: float | None,
+    avg_rate_tps: float | None,
+    model: str | None = None,
+    bucket: str | None = None,
+    p50_ttft_s: float | None = None,
+    p95_ttft_s: float | None = None,
+    p50_rate_tps: float | None = None,
+    p5_rate_tps: float | None = None,
+    cache_hit_ratio: float | None = None,
+) -> dict[str, Any]:
     """单行性能指标的验收判定，给 gen_report_from_db / gen_perf_dashboard 标红用。
 
     成功率不到 100% 时整行不达标，HTML 与 Excel 都会把成功率单元格标红。
@@ -690,8 +682,8 @@ def evaluate_report_row(
     绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
     命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-    glm-5.4 / deepseek-v4.1-flash / hy4-flash / hy4 / minimax-m4 时改走分桶准入
-    （相对基准 ≥ 准入比例）。deepseek-flash 整名映射到 deepseek-v4.1-flash 的基准。
+    glm-5.4 / deepseek-v4.1-flash / deepseek-flash / hy4-flash / hy4 / minimax-m4
+    时改走分桶准入（相对基准 ≥ 准入比例）。
     model 按规范化后精确相等匹配，不做接入点名包含匹配。带版本后缀的名字
     （如 deepseek-v4.1-flash-1017）请传标准模型名（TARGET_MODEL / ADMISSION_MODEL）。
 
@@ -714,7 +706,7 @@ def evaluate_report_row(
             "thresholds": None,
         }, success_rate_f)
 
-    violations: List[str] = []
+    violations: list[str] = []
     failed_fields: set = set()
 
     def _num(v):
@@ -767,7 +759,7 @@ def evaluate_report_row(
     }
 
 
-def admission_threshold_rows(model: Optional[str]) -> List[Dict[str, Any]]:
+def admission_threshold_rows(model: str | None) -> list[dict[str, Any]]:
     """准入模型的三档 TPS / TTFT 基准，供 SLA 判定标准 sheet。KV 不参与标红。"""
     key = admission_model_key(model)
     if key is None:
