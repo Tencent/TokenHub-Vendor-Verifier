@@ -2,6 +2,10 @@
 __pycache__/
 *.pyc
 
+# 准入基准数据（敏感，仅由流水线/本地运行期提供，禁止入库）
+admission_baselines.json
+thvv/admission_baselines.json
+
 # 评测产物与缓存（体积大、可再生，不进版本库）
 thvv/eval/results/
 thvv/eval/datasets/*

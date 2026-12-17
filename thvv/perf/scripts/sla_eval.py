@@ -444,9 +444,74 @@ def admission_ratio_text() -> str:
     """给报告文案用：0.6 → "60%"、"0.55" → "55%"、0.625 → "62.5%"。"""
     return f"{ADMISSION_RATIO * 100:g}%"
 # (tps_p50, tps_p5, ttft_p50_s, ttft_p95_s)
-# 2026-12-14 原厂实测分桶值。页头汇总不入库；KV 命中只展示，不进这张表。
-# kimi-k3、glm-5.3-flashx 本次没有新实测，仍用 2026-12-01 的值。
-_ADMISSION_TABLES = {}# 数据集设计命中率（%）。与 build_hot_dataset.HIT_RATIO 一致。
+# 分桶准入基准为敏感数据（各供应商准入期原厂实测），不随仓库发布。
+# 由流水线「准备准入基准数据」步骤写入 JSON 文件并用 ADMISSION_BASELINES_FILE 指向；
+# 本地调试也可用 ADMISSION_BASELINES 直接传 JSON 字符串。均未提供时准入判定关闭。
+# JSON 格式：{ "<标准模型名>": { "le_128k|128_200k|200k_1m": [tps_p50, tps_p5, ttft_p50, ttft_p95], ... }, ... }
+_ADMISSION_TABLES: dict[str, dict[str, tuple[float, float, float, float]]] = {}
+
+
+def _load_admission_tables() -> dict[str, dict[str, tuple[float, float, float, float]]]:
+    """从外部来源加载准入基准：ADMISSION_BASELINES_FILE（JSON 文件路径）优先，
+    其次 ADMISSION_BASELINES（JSON 字符串，流水线主通道）；都未提供时探测仓库
+    约定路径（admission_baselines.json / thvv/admission_baselines.json，已 gitignore）。"""
+    text = ""
+    path = os.environ.get("ADMISSION_BASELINES_FILE", "").strip()
+    if path:
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"[warn] 准入基准文件读取失败（{path}）：{e}，准入判定关闭。", file=sys.stderr)
+            return {}
+    if not text.strip():
+        text = os.environ.get("ADMISSION_BASELINES", "").strip()
+    if not text.strip():
+        here = Path(__file__).resolve()
+        candidates = [
+            here.parents[2] / "admission_baselines.json",  # thvv/admission_baselines.json
+            here.parents[3] / "admission_baselines.json",  # 仓库根/admission_baselines.json
+        ]
+        for p in candidates:
+            if p.is_file():
+                try:
+                    text = p.read_text(encoding="utf-8")
+                    break
+                except OSError:
+                    continue
+    if not text:
+        print(
+            "[warn] 未提供准入基准数据（ADMISSION_BASELINES_FILE / ADMISSION_BASELINES），"
+            "准入判定关闭。",
+            file=sys.stderr,
+        )
+        return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        print(f"[warn] 准入基准 JSON 解析失败：{e}，准入判定关闭。", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        print("[warn] 准入基准 JSON 结构非法（应为对象），准入判定关闭。", file=sys.stderr)
+        return {}
+    tables: dict[str, dict[str, tuple[float, float, float, float]]] = {}
+    for model, bands in data.items():
+        if not isinstance(model, str) or not isinstance(bands, dict):
+            continue
+        parsed: dict[str, tuple[float, float, float, float]] = {}
+        for band, vals in bands.items():
+            if band not in {"le_128k", "128_200k", "200k_1m"} \
+                    or not isinstance(vals, (list, tuple)) or len(vals) != 4:
+                continue
+            try:
+                parsed[band] = tuple(float(v) for v in vals)
+            except (TypeError, ValueError):
+                continue
+        if parsed:
+            tables[model] = parsed
+    if not tables:
+        print("[warn] 准入基准数据为空或全部非法，准入判定关闭。", file=sys.stderr)
+    return tables
+# 数据集设计命中率（%）。与 build_hot_dataset.HIT_RATIO 一致。
 _KV_DESIGN_PCT = {
     "1k": 33.3,
     "9k": 67.2,
@@ -462,19 +527,9 @@ _ADMISSION_BANDS = (
     ("128_200k", "128K–200K"),
     ("200k_1m", "200K–1M"),
 )
-_ADMISSION_KEYS = (
-    "kimi-k3",
-    "kimi-k3.1-pro",
-    "glm-5.3-flashx",
-    "glm-5.3-flash",
-    "glm-5.3",
-    "glm-5.4",
-    "deepseek-v4.1-flash",
-    "deepseek-flash",
-    "hy4-flash",
-    "hy4",
-    "minimax-m4",
-)
+# 模块导入时从外部来源装载准入基准（见 _load_admission_tables）。
+_ADMISSION_TABLES = _load_admission_tables()
+_ADMISSION_KEYS = tuple(_ADMISSION_TABLES.keys())
 
 
 def _bucket_tokens(bucket: str | None) -> int:

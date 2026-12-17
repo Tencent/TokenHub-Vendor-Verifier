@@ -273,15 +273,22 @@ SLA判定标准 sheet：各档位 TTFT P50/P90 阈值 + Avg Rate 下限，便于
 
 > 档位按该行实测 `Avg Prompt Tokens` 归档；不在 1K~256K 区间（如 512k/1m 超长档）只记录提示、不参与判定。
 
-> **准入比例可配**：命中准入表的模型（kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
-> glm-5.4 / deepseek-v4.1-flash / hy4-flash / hy4 / minimax-m4）走上下文分桶准入，TPS（实测/基准）与 TTFT（基准/实测）均需 ≥ `ADMISSION_RATIO`。
+> **准入比例可配**：命中准入表的模型走上下文分桶准入，TPS（实测/基准）与 TTFT（基准/实测）均需 ≥ `ADMISSION_RATIO`。
 > 默认 60%，可用环境变量 `ADMISSION_RATIO=0.6` / `60` / `60%` 覆盖，也可给报告脚本传
 > `--admission-ratio 70`。流水线链路：官方流水线 11768664 的 `ADMISSION_RATIO` 入参 →
 > 性能子流水线 12000371 → `thvv/perf/run.sh` → 两份报告。
 >
-> **准入模型名**：准入表按「规范化后精确匹配」，不做接入点名包含匹配。`deepseek-flash` 整名映射到 `deepseek-v4.1-flash` 的基准。`ep-xxx`、`deepseek-v4.1-flash-1017`
-> 这类名字请用 `ADMISSION_MODEL`（流水线取 `TARGET_MODEL`）指定标准名，例如
-> `ADMISSION_MODEL=deepseek-v4.1-flash`；报告脚本对应参数为 `--admission-model`，缺省回退 `--model`。
+> **准入基准数据（敏感，不在仓库中）**：分桶基准值（各供应商准入期原厂实测）存放在
+> 流水线环境变量 `ADMISSION_BASELINES`（JSON 字符串）中，由前置「准备准入基准数据」
+> 阶段校验后注入所有区域任务；本地调试同样用 `ADMISSION_BASELINES` 传 JSON 字符串，
+> 或用 `ADMISSION_BASELINES_FILE` 指向 JSON 文件，格式见 `scripts/sla_eval.py` 的
+> `_load_admission_tables`。未提供基准数据时准入判定自动关闭（仅判成功率），
+> 不影响压测与报告生成。
+>
+> **准入模型名**：准入表按「规范化后精确匹配」，不做接入点名包含匹配。`ep-xxx`、
+> `deepseek-v4.1-flash-1017` 这类带后缀的名字请用 `ADMISSION_MODEL`（流水线取
+> `TARGET_MODEL`）指定标准名，例如 `ADMISSION_MODEL=deepseek-v4.1-flash`；报告脚本对应
+> 参数为 `--admission-model`，缺省回退 `--model`。
 
 > 失败请求的逐条明细只在 HTML 报告第四章「失败请求明细」中呈现，xlsx 不再包含该 sheet。
 
