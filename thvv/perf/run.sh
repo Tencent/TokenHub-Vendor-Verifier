@@ -46,8 +46,9 @@
 #                       1500~2800 tokens、单条 11~16s，压到 1 后只剩 TTFT（1~2s）。
 #                       由 scripts/warmup_short.py 在预热 phase 内临时替换、结束恢复，
 #                       正式测量不受影响。设 0 关闭（预热沿用正式参数）。
-#   DATASET_TOKENIZER   超长档位（512k/1m）计数/过滤用的分词器，默认 zai-org/GLM-4.6
-#                       （与数据集构建一致）。仅影响 512k/1m，其它档位仍按 TOKENIZER/MODEL_NAME。
+#   DATASET_TOKENIZER   超长档位（512k/1m）计数/过滤用的分词器，默认 ZhipuAI/GLM-4.6
+#                       （ModelScope 镜像，与数据集构建用的 zai-org/GLM-4.6 分词器字节一致）。
+#                       仅影响 512k/1m，其它档位仍按 TOKENIZER/MODEL_NAME。
 #                       未设置时若显式设置了 TOKENIZER，则这两档沿用该 TOKENIZER。
 #
 # 配置：cp configs/env.example configs/.env 后填写（支持任意 OpenAI 兼容端点）
@@ -238,30 +239,31 @@ warmup_for() {
 # 保存用户在 .env 中显式设置的 TOKENIZER（如果没设则为空）
 _TOKENIZER_USER="${TOKENIZER:-}"
 
-# Tokenizer 默认值仅作示例
-TOKENIZER="${TOKENIZER:-zai-org/GLM-4.6}"
+# Tokenizer 默认值仅作示例（evalscope 通过 ModelScope 加载，必须使用 ModelScope 仓库名）
+TOKENIZER="${TOKENIZER:-ZhipuAI/GLM-4.6}"
 
 # 根据 MODEL_NAME 关键词自动推断 tokenizer；
 # 仅当用户未在 configs/.env 中显式设置 TOKENIZER 时才生效
+# 注意：evalscope 内部用 modelscope.AutoTokenizer 加载，所有仓库名均需在 ModelScope 上存在
 auto_detect_tokenizer() {
     [[ -n "$_TOKENIZER_USER" ]] && return 0  # 用户已显式设置，不覆盖
     local lower
     lower=$(echo "${MODEL_NAME:-}" | tr '[:upper:]' '[:lower:]')
     local detected=""
     case "$lower" in
-        *glm*|*chatglm*)          detected="zai-org/GLM-4.6" ;;
+        *glm*|*chatglm*)          detected="ZhipuAI/GLM-4.6" ;;
         *deepseek*|*deep-seek*)   detected="deepseek-ai/DeepSeek-V3" ;;
-        # evalscope 用 modelscope 加载分词器。ModelScope 上的仓库是 MiniMax/MiniMax-M2；
-        # HuggingFace 的 MiniMaxAI/MiniMax-M2 在 ModelScope 上会 404（record not found）。
+        # ModelScope 上的仓库是 MiniMax/MiniMax-M2；HuggingFace 的 MiniMaxAI/MiniMax-M2 在 ModelScope 会 404。
         # M4 权重尚未公开，M2/M2.7/M4 都用这份分词器计长。
         *minimax*|*mini-max*)     detected="MiniMax/MiniMax-M2" ;;
         *kimi*|*moonshot*)        detected="moonshotai/Kimi-K2-Thinking" ;;
         *qwen*|*tongyi*)          detected="Qwen/Qwen3-235B-A22B" ;;
-        *llama*)                  detected="meta-llama/Llama-3.1-8B-Instruct" ;;
+        *hunyuan*|*hy4*)          detected="Tencent-Hunyuan/Hunyuan-A13B-Instruct" ;;
+        *llama*)                  detected="LLM-Research/Meta-Llama-3.1-8B-Instruct" ;;
         *mistral*)                detected="mistralai/Mistral-7B-Instruct-v0.3" ;;
         *baichuan*)               detected="baichuan-inc/Baichuan2-13B-Chat" ;;
-        *yi-*|*yi_*|*yi-l*)       detected="01-ai/Yi-1.5-34B-Chat" ;;
-        *gemma*|*gemini*)         detected="google/gemma-2-2b" ;;
+        *yi-*|*yi_*|*yi-l*)       detected="01ai/Yi-1.5-34B-Chat" ;;
+        *gemma*|*gemini*)         detected="google/gemma-2-2b-it" ;;
         *claude*|*anthropic*)     detected="Xenova/gpt-4o" ;;  # Claude 无公开 tokenizer，用 tiktoken 近似
         *gpt*|*openai*)           detected="Xenova/gpt-4o" ;;
         *phi-*|*phi_*|*phi3*)     detected="microsoft/Phi-3-mini-4k-instruct" ;;
@@ -276,9 +278,9 @@ auto_detect_tokenizer() {
 # 若压测时按被测模型自动换成别家分词器（如 DeepSeek-V3，对中文计数会少数个百分点），
 # 样本会整体落到区间下限以下，被全部过滤，报 "produced no conversations"。
 # 因此这些档位的 token 计数/过滤固定使用数据集构建时的分词器，与被测模型无关。
-# 优先级：DATASET_TOKENIZER（显式指定）> 用户显式设置的 TOKENIZER > 默认 GLM-4.6。
+# 优先级：DATASET_TOKENIZER（显式指定）> 用户显式设置的 TOKENIZER > 默认 GLM-4.6（ModelScope: ZhipuAI/GLM-4.6）。
 LONG_BUCKETS="512k 1m"
-DATASET_TOKENIZER_DEFAULT="zai-org/GLM-4.6"
+DATASET_TOKENIZER_DEFAULT="ZhipuAI/GLM-4.6"
 
 bucket_tokenizer() {
     local bucket="$1" b
@@ -305,7 +307,7 @@ ensure_perf_deps() {
         missing+=("evalscope[perf]")
     fi
     # Python 包检测
-    for pkg in openpyxl transformers modelscope; do
+    for pkg in openpyxl transformers modelscope tiktoken sentencepiece; do
         python3 -c "import $pkg" 2>/dev/null || missing+=("$pkg")
     done
     if [[ ${#missing[@]} -gt 0 ]]; then
@@ -321,26 +323,32 @@ ensure_perf_deps() {
 }
 
 # ---- 检测 tokenizer 本地缓存，未缓存则自动下载 ----
-# 用户无需手动执行 setup_tokenizer.py；首次压测时自动从 HuggingFace / ModelScope 下载
+# 用户无需手动执行 setup_tokenizer.py；首次压测时自动从 ModelScope 下载（与 evalscope 加载源一致）
 ensure_tokenizer_cached() {
     # 可选参数 $1：指定要检查的 tokenizer；缺省为全局 $TOKENIZER
     local tok="${1:-$TOKENIZER}"
     [[ -z "$tok" ]] && return 0
-    # 用 local_files_only=True 探测；命中则直接返回，未命中则触发下载
+    # 用 modelscope 的 local_files_only=True 探测缓存（与 evalscope 一致）；未命中则触发下载
     python3 - "$tok" "$KIT_DIR/scripts/setup_tokenizer.py" <<'PY'
 import sys, os, subprocess
 tok_name = sys.argv[1]
 setup_script = sys.argv[2]
 try:
-    from transformers import AutoTokenizer
-    AutoTokenizer.from_pretrained(tok_name, trust_remote_code=True, local_files_only=True)
-    print(f"  [tokenizer] 已缓存: {tok_name}")
+    from modelscope import AutoTokenizer
+    try:
+        AutoTokenizer.from_pretrained(tok_name, trust_remote_code=True, local_files_only=True)
+    except AttributeError as e:
+        if "max_position_embeddings" in str(e):
+            AutoTokenizer.from_pretrained(tok_name, trust_remote_code=False, local_files_only=True)
+        else:
+            raise
+    print(f"  [tokenizer] 已缓存 (modelscope): {tok_name}")
 except Exception:
-    print(f"  [tokenizer] 未缓存，开始下载 {tok_name} ...")
-    # 调用 setup_tokenizer.py 完成下载 + 注入 chat_template（显式传入目标 tokenizer 名）
+    print(f"  [tokenizer] 未缓存，开始从 ModelScope 下载 {tok_name} ...")
+    # 调用 setup_tokenizer.py 完成下载并校验可离线加载（显式传入目标 tokenizer 名）
     ret = subprocess.call(["python3", setup_script], env={**os.environ, "TOKENIZER": tok_name})
     if ret != 0:
-        print(f"  [tokenizer] 下载失败，请检查网络或手动执行: python3 {setup_script}", file=sys.stderr)
+        print(f"  [tokenizer] 下载失败，请检查网络或确认仓库名在 ModelScope 存在: {tok_name}", file=sys.stderr)
         sys.exit(1)
     print(f"  [tokenizer] 下载完成: {tok_name}")
 PY
@@ -452,8 +460,9 @@ cmd_bench() {
         echo "[info] 档位 $bucket 使用数据集构建分词器: $tok（模型分词器: $TOKENIZER）" >&2
         ensure_tokenizer_cached "$tok"
     fi
-    local ts=$(date +%Y%m%d-%H%M)
-    local out="results/perf-${bucket}-${ts}"
+    local ts=$(date +%Y%m%d-%H%M%S)
+    local run_tag="perf-${bucket}-p${p}-${ts}"
+    local out="results/${run_tag}"
     mkdir -p "$out"
 
     local wn; wn=$(warmup_for "$bucket")
@@ -490,7 +499,7 @@ cmd_bench() {
     # 响应体内有 usage 明细 → 重算并写回 summary；没有明细 → 沿用 summary 原生值，不写回
     echo "[report] 重算缓存命中率（有明细则写回 summary，无明细沿用原生值）..."
     python3 scripts/patch_cache_metrics.py --results-dir results \
-        --filter "perf-${bucket}-${ts}" \
+        --filter "$run_tag" \
         --write-back \
         --out "$out/缓存命中率.csv" \
         2>&1 | tail -5 || echo "[warn] 命中率重算失败，可手动运行: python3 scripts/patch_cache_metrics.py --write-back"
@@ -507,7 +516,7 @@ cmd_bench() {
     xlsx_name=$(perf_report_xlsx_name)
     echo "[report] 生成 Excel 指标报告 ..."
     python3 scripts/gen_report_from_db.py --results-dir results \
-        --filter "perf-${bucket}-${ts}" \
+        --filter "$run_tag" \
         ${MODEL_NAME:+--model "$MODEL_NAME"} \
         --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
@@ -515,7 +524,7 @@ cmd_bench() {
         ${API_URL:+--api-url "$API_URL"} \
         --no-tpm-html \
         --out "$out/$xlsx_name" \
-        2>&1 | tail -3 || echo "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results --filter perf-${bucket}-${ts}"
+        2>&1 | tail -3 || echo "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results --filter $run_tag"
     echo "[report] 📄 报告(HTML): $out/性能测试报告.html"
     echo "[report] 📊 报告(Excel): $out/$xlsx_name"
 }
@@ -584,7 +593,7 @@ cmd_bench_all() {
     local n_done=0 n_fail=0
     local -a group_runs=()   # 本次跑出的 run 目录名，用于 Excel 汇总时排除历史结果
 
-    local ts; ts=$(date +%Y%m%d-%H%M)
+    local ts; ts=$(date +%Y%m%d-%H%M%S)
     local group_dir="results/_group_${ts}"
     mkdir -p "$group_dir"
     local group_log="$group_dir/group.log"
@@ -666,8 +675,9 @@ cmd_bench_all() {
 
             local range=($(bucket_range "$label"))
             local minlen=${range[0]} maxlen=${range[1]}
-            local run_ts=$(date +%Y%m%d-%H%M)
-            local out="results/perf-${label}-${run_ts}"
+            # 带并发号 + 秒级时间戳，避免同一 bucket 两个并发点在同一分钟内结束导致目录冲突
+            local run_ts=$(date +%Y%m%d-%H%M%S)
+            local out="results/perf-${label}-p${p}-${run_ts}"
             mkdir -p "$out"
 
             local wn; wn=$(warmup_for "$label")
@@ -719,9 +729,9 @@ cmd_bench_all() {
                 tlog "✅ [$label/p=$p] done → 成功率=${sr}%"
                 n_done=$((n_done+1))
 
-                # 成功率 < 阈值 → 早停该 bucket（用 awk 做浮点比较）
-                if [[ -n "$sr_min" ]] && echo "$sr_min <= 0" | bc | grep -q "^1$"; then
-                    :  # 阈值为 0，关闭早停
+                # 成功率 < 阈值 → 早停该 bucket（统一用 awk 做浮点比较，避免依赖 bc）
+                if [[ -z "$sr_min" ]] || awk "BEGIN{exit !($sr_min <= 0)}"; then
+                    :  # 阈值为 0 或未设置，关闭早停
                 elif awk "BEGIN{exit !($sr < $sr_min)}"; then
                     tlog "🛑 [$label/p=$p] 成功率 ${sr}% < ${sr_min}%，停止该 bucket 剩余更高并发，切换下一个 bucket"
                     bucket_stopped=1; break

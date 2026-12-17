@@ -35,8 +35,36 @@ else:
         return ids
 
     _orig = _u.tokenize_chat_messages
+    _fallback_warned = set()
+
+    def _encode_plain_messages(tokenizer, messages):
+        """对缺少 chat_template 的 tokenizer（如 Xenova/gpt-4o、Baichuan2）回退为纯文本编码计长。"""
+        parts = []
+        for m in messages:
+            role = m.get('role', '') if isinstance(m, dict) else ''
+            content = m.get('content', '') if isinstance(m, dict) else str(m)
+            if isinstance(content, list):
+                content = '\n'.join(
+                    item.get('text', '') if isinstance(item, dict) else str(item)
+                    for item in content
+                )
+            elif content is None:
+                content = ''
+            parts.append(f'{role}: {content}' if role else str(content))
+        text = '\n'.join(parts)
+        return _normalize(tokenizer.encode(text, add_special_tokens=True)) or []
 
     def _patched(tokenizer, messages, add_generation_prompt=True):
+        if not getattr(tokenizer, 'chat_template', None):
+            tok_key = getattr(tokenizer, 'name_or_path', None) or type(tokenizer).__name__
+            if tok_key not in _fallback_warned:
+                _fallback_warned.add(tok_key)
+                print(
+                    f'[sitecustomize] tokenizer ({tok_key}) 未配置 chat_template，'
+                    f'回退为纯文本编码计长（不影响实际发送的 messages）',
+                    flush=True,
+                )
+            return _encode_plain_messages(tokenizer, messages)
         result = tokenizer.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=add_generation_prompt
         )

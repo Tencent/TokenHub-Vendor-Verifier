@@ -254,7 +254,7 @@ def _build_aggregated_from_evalscope_group(group_dir: Path) -> dict[str, Any]:
     # 直接 follow symlink，按运行时间排序保持稳定
     run_dirs = sorted(
         [p for p in group_dir.iterdir()
-         if p.is_dir() or p.is_symlink()
+         if (p.is_dir() or p.is_symlink())
          and not p.name.startswith("_")
          and p.name != "summary"],
         key=lambda p: p.name,
@@ -403,8 +403,8 @@ def parse_admission_ratio(raw: Any) -> float | None:
             v = float(s)
         except ValueError:
             return None
-        if not pct and v > 1:
-            pct = True
+    if not pct and v > 1:
+        pct = True
     ratio = v / 100.0 if pct else v
     if not (0 < ratio <= 1):
         return None
@@ -596,7 +596,10 @@ def admission_baseline(model: str | None, bucket: str | None) -> dict[str, Any] 
     band = admission_band(bucket)
     if key is None or band is None:
         return None
-    tps_p50, tps_p5, ttft_p50, ttft_p95 = _ADMISSION_TABLES[key][band]
+    vals = _ADMISSION_TABLES[key].get(band)
+    if vals is None:
+        return None
+    tps_p50, tps_p5, ttft_p50, ttft_p95 = vals
     design = kv_design_pct(bucket)
     return {
         "model_key": key,
@@ -673,7 +676,7 @@ def evaluate_admission_row(
     violations: list[str] = []
     failed_fields: set = set()
     if base is None:
-        violations.append(f"档位 {bucket or '-'} 超过 1M，无准入基准（不判定）")
+        violations.append(f"档位 {bucket or '-'} 无准入基准（超过 1M 或未配置该分桶，不判定）")
         return {
             "mode": "admission",
             "tier": None,
@@ -821,7 +824,10 @@ def admission_threshold_rows(model: str | None) -> list[dict[str, Any]]:
         return []
     rows = []
     for band, label in _ADMISSION_BANDS:
-        tps_p50, tps_p5, ttft_p50, ttft_p95 = _ADMISSION_TABLES[key][band]
+        vals = _ADMISSION_TABLES[key].get(band)
+        if vals is None:
+            continue
+        tps_p50, tps_p5, ttft_p50, ttft_p95 = vals
         rows.append({
             "model": key,
             "band": label,

@@ -74,15 +74,16 @@ TOKENIZER=你的tokenizer仓库名
 # TOKENIZER=Xenova/gpt-4o
 ```
 
-| 模型族 | TOKENIZER 示例 |
+| 模型族 | TOKENIZER 示例（ModelScope 仓库名） |
 |---|---|
-| GLM-4 / GLM-5 | `zai-org/GLM-4.6` |
+| GLM-4 / GLM-5 | `ZhipuAI/GLM-4.6` |
 | DeepSeek V3 / V4 | `deepseek-ai/DeepSeek-V3` |
 | MiniMax M2 / M2.7 / M4 | `MiniMax/MiniMax-M2` |
 | Kimi K2.5 / K2.6 / K2.7 | `moonshotai/Kimi-K2-Thinking` |
-| Claude 系列（anthropic 协议） | `Xenova/gpt-4o`（近似） |
+| Hunyuan / HY4 | `Tencent-Hunyuan/Hunyuan-A13B-Instruct` |
+| Claude / GPT 系列 | `Xenova/gpt-4o`（近似） |
 
-> `TOKENIZER` 可留空：`MODEL_NAME` 命中常见模型族（GLM / DeepSeek / MiniMax / Kimi / Qwen / Llama / Claude / GPT 等）时自动推断，显式设置优先。evalscope 通过 ModelScope 加载分词器，MiniMax 要写 `MiniMax/MiniMax-M2`；`MiniMaxAI/MiniMax-M2` 只在 HuggingFace 上存在，压测时会 404。
+> `TOKENIZER` 可留空：`MODEL_NAME` 命中常见模型族（GLM / DeepSeek / MiniMax / Kimi / Qwen / Hunyuan / Llama / Mistral / Baichuan / Yi / Gemma / Claude / GPT / Phi）时自动推断，显式设置优先。evalscope 通过 ModelScope 加载分词器，手动指定时需填写 ModelScope 仓库名（如 `ZhipuAI/GLM-4.6`、`MiniMax/MiniMax-M2`、`LLM-Research/Meta-Llama-3.1-8B-Instruct`、`01ai/Yi-1.5-34B-Chat`；仅存在于 HuggingFace 的名字压测时会 404）。
 > 采样温度无需手动设置：默认按模型自适应（kimi/moonshot 系列 = 1.0，其余 = 0.0），可用环境变量 `TEMPERATURE` 显式覆盖（优先级最高）。
 
 ### 3. 环境检查

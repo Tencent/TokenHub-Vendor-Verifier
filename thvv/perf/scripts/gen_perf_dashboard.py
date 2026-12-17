@@ -52,7 +52,7 @@ def find_dbs(root: str) -> List[Tuple[str, str, int, int, str]]:
         parts = dirpath.replace("\\", "/").split("/")
         bucket = parallel = number = vendor = ""
         for part in parts:
-            m = re.match(r"^perf-([0-9a-zA-Z]+)-\d{8}-\d{4}$", part)
+            m = re.match(r"^perf-([0-9a-zA-Z]+)-(?:p\d+-)?\d{8}-\d{4,6}$", part)
             if m:
                 bucket = m.group(1)
             m = re.match(r"^parallel_(\d+)_number_(\d+)$", part)
