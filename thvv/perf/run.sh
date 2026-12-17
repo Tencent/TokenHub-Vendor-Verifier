@@ -251,7 +251,10 @@ auto_detect_tokenizer() {
     case "$lower" in
         *glm*|*chatglm*)          detected="zai-org/GLM-4.6" ;;
         *deepseek*|*deep-seek*)   detected="deepseek-ai/DeepSeek-V3" ;;
-        *minimax*|*mini-max*)     detected="MiniMaxAI/MiniMax-M2" ;;
+        # evalscope 用 modelscope 加载分词器。ModelScope 上的仓库是 MiniMax/MiniMax-M2；
+        # HuggingFace 的 MiniMaxAI/MiniMax-M2 在 ModelScope 上会 404（record not found）。
+        # M4 权重尚未公开，M2/M2.7/M4 都用这份分词器计长。
+        *minimax*|*mini-max*)     detected="MiniMax/MiniMax-M2" ;;
         *kimi*|*moonshot*)        detected="moonshotai/Kimi-K2-Thinking" ;;
         *qwen*|*tongyi*)          detected="Qwen/Qwen3-235B-A22B" ;;
         *llama*)                  detected="meta-llama/Llama-3.1-8B-Instruct" ;;
