@@ -17,28 +17,52 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import Counter, defaultdict
 import json
 import math
-import pickle
 import os
+from pathlib import Path
+import pickle
 import re
 import sqlite3
 import sys
-from collections import Counter, defaultdict
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 # SLA 判定与 Excel 报告共用同一套阈值（同目录脚本）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sla_eval import (  # noqa: E402
-    DEFAULT_ADMISSION_RATIO, FIELD_AVG_RATE, FIELD_AVG_TTFT,
-    FIELD_CACHE_HIT, FIELD_P5_RATE, FIELD_P50_RATE, FIELD_P50_TTFT,
-    FIELD_P90_TTFT, FIELD_P95_TTFT, FIELD_SUCCESS, admission_model_key,
-    admission_ratio_text, evaluate_report_row, set_admission_ratio,
+import sla_eval as _sla_eval  # 取运行期 ADMISSION_RATIO（set_admission_ratio 会改模块变量）
+from sla_eval import (
+    DEFAULT_ADMISSION_RATIO,
+    FIELD_AVG_RATE,
+    FIELD_AVG_TTFT,
+    FIELD_CACHE_HIT,
+    FIELD_P5_RATE,
+    FIELD_P50_RATE,
+    FIELD_P50_TTFT,
+    FIELD_P90_TTFT,
+    FIELD_P95_TTFT,
+    FIELD_SUCCESS,
+    admission_model_key,
+    admission_ratio_text,
+    evaluate_report_row,
+    set_admission_ratio,
 )
 
+# 报告标红字段 → HTML data-field / 前端脚本使用的短键
+_FIELD_KEYS = {
+    FIELD_SUCCESS: "success",
+    FIELD_AVG_TTFT: "avg_ttft",
+    FIELD_P90_TTFT: "p90_ttft",
+    FIELD_AVG_RATE: "avg_rate",
+    FIELD_P50_TTFT: "p50_ttft",
+    FIELD_P95_TTFT: "p95_ttft",
+    FIELD_P50_RATE: "p50_rate",
+    FIELD_P5_RATE: "p5_rate",
+    FIELD_CACHE_HIT: "cache_hit",
+}
 
-def find_dbs(root: str) -> List[Tuple[str, str, int, int, str]]:
+
+def find_dbs(root: str) -> list[tuple[str, str, int, int, str]]:
     """在结果目录下递归查找 benchmark_data.db。
 
     返回 (db路径, bucket, parallel, number, vendor) 元组列表。
@@ -65,7 +89,7 @@ def find_dbs(root: str) -> List[Tuple[str, str, int, int, str]]:
     return sorted(found, key=lambda x: (x[1], x[2]))
 
 
-def load_rows(db: str) -> List[dict]:
+def load_rows(db: str) -> list[dict]:
     try:
         conn = sqlite3.connect(db)
         conn.row_factory = sqlite3.Row
@@ -96,12 +120,12 @@ def bucket_tokens(bucket: str) -> int:
     return n * (1024 if m.group(2) == "k" else 1024 * 1024)
 
 
-def _mean(vals: List[float]) -> Optional[float]:
+def _mean(vals: list[float]) -> float | None:
     vals = [v for v in vals if v is not None]
     return sum(vals) / len(vals) if vals else None
 
 
-def _pct(sorted_vals: List[float], p: float) -> Optional[float]:
+def _pct(sorted_vals: list[float], p: float) -> float | None:
     """分位数（线性插值），与 gen_report_from_db.py xlsx 口径一致。"""
     if not sorted_vals:
         return None
@@ -112,7 +136,7 @@ def _pct(sorted_vals: List[float], p: float) -> Optional[float]:
     return sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f)
 
 
-def compute_stats(rows: List[dict]) -> dict:
+def compute_stats(rows: list[dict]) -> dict:
     """从原始行计算聚合指标。"""
     total = len(rows)
     ok_rows = [r for r in rows if int(r.get("success") or 0) == 1]
@@ -139,10 +163,10 @@ def compute_stats(rows: List[dict]) -> dict:
         # Rate(t/s)：completion / (latency - ttft)，条件与 xlsx 口径一致
         if r.get("completion_tokens") is not None and r.get("latency") is not None:
             c = float(r["completion_tokens"] or 0)
-            l = float(r["latency"] or 0)
+            lat_val = float(r["latency"] or 0)
             t = float(r["first_chunk_latency"] or 0)
-            if c >= 5 and (l - t) >= 0.1:
-                rates.append(c / (l - t))
+            if c >= 5 and (lat_val - t) >= 0.1:
+                rates.append(c / (lat_val - t))
         # ITL：inter_token_latencies JSON 列表
         v = r.get("inter_token_latencies")
         if v:
@@ -202,8 +226,26 @@ def compute_stats(rows: List[dict]) -> dict:
         "prompt_tokens_mean": _mean(prompt_tok),
         "completion_tokens_mean": _mean(compl_tok),
         "total_tokens": int(total_in + total_out),
-        "cached_tokens_mean": ((_mean(prompt_tok) or 0) * _hp / 100) if (_hp := next((r.get("_cache_hit_pct") for r in ok_rows if r.get("_cache_hit_pct") is not None), None)) is not None else None,
-        "cache_hit_ratio": (_hp / 100) if (_hp := next((r.get("_cache_hit_pct") for r in ok_rows if r.get("_cache_hit_pct") is not None), None)) is not None else None,
+        "cached_tokens_mean": (
+            ((_mean(prompt_tok) or 0) * _hp / 100)
+            if (
+                _hp := next(
+                    (r.get("_cache_hit_pct") for r in ok_rows if r.get("_cache_hit_pct") is not None),
+                    None,
+                )
+            ) is not None
+            else None
+        ),
+        "cache_hit_ratio": (
+            (_hp / 100)
+            if (
+                _hp := next(
+                    (r.get("_cache_hit_pct") for r in ok_rows if r.get("_cache_hit_pct") is not None),
+                    None,
+                )
+            ) is not None
+            else None
+        ),
         # 吞吐（墙钟口径）与总时延
         "avg_total_ms": (lat_mean * 1000) if lat_mean is not None else None,
         "output_tps": output_tps,
@@ -218,7 +260,7 @@ def compute_stats(rows: List[dict]) -> dict:
     }
 
 
-def _decode_response_messages(raw: Any) -> List[Any]:
+def _decode_response_messages(raw: Any) -> list[Any]:
     """解码 evalscope 的 response_messages 列。
 
     该列是 base64(pickle(list))，直接按文本匹配状态码会失效
@@ -230,8 +272,6 @@ def _decode_response_messages(raw: Any) -> List[Any]:
         return raw
     if not isinstance(raw, str):
         return []
-    import base64
-    import pickle
     for fn in (lambda: pickle.loads(base64.b64decode(raw)),
                lambda: json.loads(raw)):
         try:
@@ -269,7 +309,7 @@ _ERROR_CODE_RE = re.compile(
 )
 
 
-def _as_http_status(value: Any) -> Optional[int]:
+def _as_http_status(value: Any) -> int | None:
     """把 429 / "429" 收成 HTTP 状态码。RequestBurstTooFast 这类字符串不是状态码。"""
     if isinstance(value, bool) or value is None:
         return None
@@ -293,8 +333,8 @@ def _walk_dicts(obj: Any):
             yield from _walk_dicts(value)
 
 
-def _statuses_in(obj: Any) -> List[int]:
-    found: List[int] = []
+def _statuses_in(obj: Any) -> list[int]:
+    found: list[int] = []
     for node in _walk_dicts(obj):
         for key in _STATUS_FIELDS:
             number = _as_http_status(node.get(key))
@@ -303,7 +343,7 @@ def _statuses_in(obj: Any) -> List[int]:
     return found
 
 
-def _pick_status(statuses: List[int]) -> Optional[int]:
+def _pick_status(statuses: list[int]) -> int | None:
     """4xx/5xx 优先于外层 200，避免流里的 429 被响应头盖住。"""
     for number in statuses:
         if number >= 400:
@@ -311,9 +351,9 @@ def _pick_status(statuses: List[int]) -> Optional[int]:
     return statuses[0] if statuses else None
 
 
-def extract_http_status(row: Optional[dict], msgs: Any = None, error_text: str = "") -> str:
+def extract_http_status(row: dict | None, msgs: Any = None, error_text: str = "") -> str:
     """从状态列、每一条消息和错误 JSON 里取 HTTP 状态码。"""
-    statuses: List[int] = []
+    statuses: list[int] = []
     if isinstance(row, dict):
         for key in ("status_code", "http_status"):
             number = _as_http_status(row.get(key))
@@ -341,7 +381,7 @@ def extract_http_status(row: Optional[dict], msgs: Any = None, error_text: str =
 
 def _error_frame_text(msgs: Any, error_text: str = "") -> str:
     """取出限流/错误帧。正常的 reasoning chunk 不算。"""
-    parts: List[str] = []
+    parts: list[str] = []
 
     def add(text: str) -> None:
         cleaned = " ".join(str(text).split())
@@ -369,7 +409,7 @@ def _error_frame_text(msgs: Any, error_text: str = "") -> str:
     return " | ".join(parts)
 
 
-def _is_rate_limited(status: Optional[int], focused: str, blob: str) -> bool:
+def _is_rate_limited(status: int | None, focused: str, blob: str) -> bool:
     if status == 429:
         return True
     focused_low = focused.lower()
@@ -406,7 +446,7 @@ def failure_label(row: dict) -> str:
     return "其他"
 
 
-def failure_reasons(rows: List[dict]) -> Counter:
+def failure_reasons(rows: list[dict]) -> Counter:
     """聚合失败原因：先认限流和状态码，再按错误文本兜底。"""
     cnt: Counter = Counter()
     for row in rows:
@@ -425,11 +465,11 @@ def _fmt(v: Any, prec: int = 2, dash: str = '-') -> str:
         return str(v)
 
 
-def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
+def render(dbs: list[tuple[str, str, int, int, str]], title: str,
            model_hint: str = "", admission_model: str = "") -> str:
     groups = defaultdict(list)
     vendors = set()
-    fail_items: List[dict] = []
+    fail_items: list[dict] = []
     for db, bucket, parallel, number, vendor in dbs:
         rows = load_rows(db)
         if not rows:
@@ -472,8 +512,49 @@ def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
 
     sla_map = {id(s): _sla_of(s) for s in all_stats}
     bad_stats = [s for s in all_stats if not sla_map[id(s)]["pass"]]
+    admission_active = any(
+        sla_map[id(s)].get("mode") == "admission" and sla_map[id(s)].get("thresholds")
+        for s in all_stats
+    )
+    ratio_pct = _sla_eval.ADMISSION_RATIO * 100
+    ratio_bar = ""
+    if admission_active:
+        ratio_opt = f"{ratio_pct:g}"
+        options = [("60", "60%"), ("90", "90%")]
+        if ratio_opt not in ("60", "90"):
+            options.append((ratio_opt, f"{ratio_opt}%"))
+        options.append(("custom", "自定义"))
 
-    P = []
+        def _opt(val: str, label: str) -> str:
+            return (f'<option value="{val}"'
+                    + (' selected' if ratio_opt == val else '') + f'>{label}</option>')
+
+        ratio_bar = (
+            '<div class="ratio-bar" id="ratio-bar">'
+            '<label>准入比例 <select id="ratio-preset" autocomplete="off">'
+            + "".join(_opt(v, label) for v, label in options)
+            + '</select></label>'
+            '<span id="ratio-custom-wrap" hidden>'
+            '<input id="ratio-custom" type="number" min="0.1" max="100" step="any"'
+            f' value="{ratio_opt}" autocomplete="off"> %</span>'
+            '<span class="ratio-cur">当前准入线 = 基准 × '
+            f'<b id="ratio-text">{admission_ratio_text()}</b></span>'
+            '</div>')
+    row_ids = {id(s): f"r{i}" for i, s in enumerate(all_stats)}
+    _bad_cols = {
+        FIELD_SUCCESS: 4,
+        FIELD_AVG_TTFT: 5,
+        FIELD_P50_TTFT: 8,
+        FIELD_P90_TTFT: 9,
+        FIELD_P95_TTFT: 10,
+        FIELD_AVG_RATE: 17,
+        FIELD_P5_RATE: 18,
+        FIELD_P50_RATE: 19,
+        FIELD_CACHE_HIT: 32,
+    }
+    _col_fields = {idx: field for field, idx in _bad_cols.items()}
+
+    P = []  # noqa: N806  # 流水线补丁在 return 前注入 P.insert(0, ...)
     P.append(f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><style>
@@ -509,6 +590,13 @@ tbody tr:hover td{{background:#f8fafc}}
 tr.row-bad:hover td{{background:#ffe4e6}}
 .cell-bad{{color:#b91c1c;font-weight:700}}
 .sla-hint{{color:#b91c1c;font-size:12px;margin:0 0 6px}}
+.ratio-bar{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;
+border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;margin:12px 0 18px;font-size:13px}}
+.ratio-bar select,.ratio-bar input{{font:inherit;padding:3px 6px;border:1px solid #cbd5e1;
+border-radius:6px;background:#fff;color:#0f172a}}
+.ratio-bar input{{width:76px}}
+.ratio-bar .ratio-cur{{color:#64748b}}
+[hidden]{{display:none !important}}
 .note{{background:#fff;border-left:4px solid #2563eb;border-radius:0 8px 8px 0;
 padding:12px 16px;margin:12px 0 20px}}
 .note ul{{margin:6px 0 0 18px}}
@@ -532,6 +620,7 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
 <p class="meta">供应商 <strong>{vendor_label}</strong>""" + (
     f" ｜ 模型 <strong>{model_hint}</strong>" if model_hint else "") +
     f""" ｜ 档位 {len(groups)} 个 ｜ 并发档 {len(all_stats)} 组</p>
+{ratio_bar}
 
 <h2>一、总体结论</h2>
 <div class="grid">
@@ -540,28 +629,29 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
   <div class="card warn"><div class="lbl">失败</div><div class="val">{overall_fail}</div></div>
   <div class="card {'ok' if overall_rate + 1e-9 >= 1.0 else 'warn'}"><div class="lbl">总成功率</div>
     <div class="val">{overall_rate:.1%}</div></div>
-  <div class="card {'ok' if not bad_stats else 'warn'}"><div class="lbl">SLA 不达标</div>
-    <div class="val">{len(bad_stats)} / {len(all_stats)}</div></div>
+  <div class="card {'ok' if not bad_stats else 'warn'}" id="sla-card"><div class="lbl">SLA 不达标</div>
+    <div class="val" id="sla-count">{len(bad_stats)} / {len(all_stats)}</div></div>
 </div>
 <div class="note">{overall_note(all_stats, overall_rate, overall_fail)}</div>
 """)
 
     # SLA 不达标明细（与表格标红同源，给结论层一个可直接引用的清单）
-    if bad_stats:
-        from html import escape as _esc
-        shown = bad_stats[:30]
-        items = "".join(
-            f"<li>档位 <strong>{_esc(str(s['bucket']))}</strong> 并发 "
-            f"<strong>{s['parallel']}</strong>"
-            + (f"（{_esc(str(s['vendor']))}）" if s.get("vendor") else "")
-            + "："
-            f"{_esc('；'.join(sla_map[id(s)]['violations']))}</li>"
-            for s in shown
-        )
-        more = (f"<li>另有 {len(bad_stats) - len(shown)} 项未列出，详见上表标红行。</li>"
-                if len(bad_stats) > len(shown) else "")
-        P.append('<div class="note" style="border-left-color:#dc2626">'
-                 f"<b>⚠ SLA 不达标（{len(bad_stats)} 项）</b><ul>{items}{more}</ul></div>")
+    from html import escape as _esc
+    shown = bad_stats[:30]
+    items = "".join(
+        f"<li>档位 <strong>{_esc(str(s['bucket']))}</strong> 并发 "
+        f"<strong>{s['parallel']}</strong>"
+        + (f"（{_esc(str(s['vendor']))}）" if s.get("vendor") else "")
+        + "："
+        f"{_esc('；'.join(sla_map[id(s)]['violations']))}</li>"
+        for s in shown
+    )
+    more = (f"<li>另有 {len(bad_stats) - len(shown)} 项未列出，详见上表标红行。</li>"
+            if len(bad_stats) > len(shown) else "")
+    P.append('<div class="note" id="sla-fail-wrap" style="border-left-color:#dc2626;'
+             + ('' if bad_stats else 'display:none;')
+             + f'"><b>⚠ SLA 不达标（<span id="sla-fail-n">{len(bad_stats)}</span> 项）</b>'
+             + f'<ul id="sla-fail-list">{items}{more}</ul></div>')
 
     # ── 二、并发梯度矩阵（每个 bucket 一张表；指标与 xlsx 性能指标 sheet 完全同口径）──
     P.append("<h2>二、并发梯度对比</h2>")
@@ -572,7 +662,10 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
         if _sample and _sample.get("mode") == "admission" and _sample.get("thresholds"):
             _b = _sample["thresholds"]
             P.append(
-                f'<div class="sla-hint">准入基准（{_b["band_label"]}）：'
+                f'<div class="sla-hint" data-band-label="{_esc(str(_b["band_label"]))}"'
+                f' data-tps-p50="{_b["tps_p50"]!r}" data-tps-p5="{_b["tps_p5"]!r}"'
+                f' data-ttft-p50="{_b["ttft_p50"]!r}" data-ttft-p95="{_b["ttft_p95"]!r}">'
+                f'准入基准（{_b["band_label"]}）：'
                 f'TPS P50 {_b["tps_p50"]:.2f} ｜ TPS P5 {_b["tps_p5"]:.2f} ｜ '
                 f'TTFT P50 {_b["ttft_p50"]:.2f}s ｜ TTFT P95 {_b["ttft_p95"]:.2f}s'
                 f'（准入线 = 基准 × {admission_ratio_text()}；成功率须 100%；'
@@ -582,7 +675,8 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
                  '<th>Avg TTFT(s)</th><th>Min TTFT(s)</th><th>Max TTFT(s)</th>'
                  '<th>P50 TTFT(s)</th><th>P90 TTFT(s)</th><th>P95 TTFT(s)</th><th>P99 TTFT(s)</th>'
                  '<th>Avg TTLT(s)</th><th>P50 TTLT(s)</th><th>P90 TTLT(s)</th><th>P95 TTLT(s)</th><th>P99 TTLT(s)</th>'
-                 '<th>Avg Rate(t/s)</th><th>P5 Rate(t/s)</th><th>P50 Rate(t/s)</th><th>P90 Rate(t/s)</th><th>P95 Rate(t/s)</th><th>P99 Rate(t/s)</th>'
+                 '<th>Avg Rate(t/s)</th><th>P5 Rate(t/s)</th><th>P50 Rate(t/s)</th>'
+                 '<th>P90 Rate(t/s)</th><th>P95 Rate(t/s)</th><th>P99 Rate(t/s)</th>'
                  '<th>Avg ITL(s)</th><th>P50 ITL(s)</th><th>P90 ITL(s)</th><th>P95 ITL(s)</th><th>P99 ITL(s)</th>'
                  '<th>Avg Prompt Tokens</th><th>Avg Completion Tokens</th><th>Total Tokens</th>'
                  '<th>Avg Cached Tokens</th><th>Avg Cache Hit Ratio</th><th>Avg Total Time(ms)</th>'
@@ -613,22 +707,19 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
                 _fmt(s["input_tpm"]), _fmt(s["tpm"]),
             ]
             # 超标单元格标红（列序与上面的 cells 一一对应）
-            _bad_cols = {
-                FIELD_SUCCESS: 4,
-                FIELD_AVG_TTFT: 5,
-                FIELD_P50_TTFT: 8,
-                FIELD_P90_TTFT: 9,
-                FIELD_P95_TTFT: 10,
-                FIELD_AVG_RATE: 17,
-                FIELD_P5_RATE: 18,
-                FIELD_P50_RATE: 19,
-                FIELD_CACHE_HIT: 32,
-            }
-            for _field, _idx in _bad_cols.items():
-                if _field in sla["failed_fields"]:
-                    cells[_idx] = f'<span class="cell-bad">{cells[_idx]}</span>'
+            tds = []
+            for _idx, _c in enumerate(cells):
+                _field = _col_fields.get(_idx)
+                if _field:
+                    _bad = " cell-bad" if _field in sla["failed_fields"] else ""
+                    tds.append(
+                        f'<td><span class="cv{_bad}" data-field="{_FIELD_KEYS[_field]}">'
+                        f'{_c}</span></td>')
+                else:
+                    tds.append(f"<td>{_c}</td>")
             row_cls = ' class="row-bad"' if not sla["pass"] else ""
-            P.append(f"<tr{row_cls}>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+            P.append(f'<tr data-row-id="{row_ids[id(s)]}"{row_cls}>'
+                     + "".join(tds) + "</tr>")
         P.append("</tbody></table></div>")
 
     # ── 三、失败分析 ──
@@ -655,12 +746,38 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     if fail_items:
         P.append(render_failure_details(fail_items))
 
+    if admission_active:
+        payload = {
+            "ratio": _sla_eval.ADMISSION_RATIO,
+            "rows": [
+                {
+                    "id": row_ids[id(s)],
+                    "mode": sla_map[id(s)].get("mode") or "",
+                    "bucket": s["bucket"],
+                    "parallel": s["parallel"],
+                    "vendor": s.get("vendor", ""),
+                    "successRate": _finite_or_none(s.get("success_rate")),
+                    "p50Rate": _finite_or_none(s.get("rate_p50")),
+                    "p5Rate": _finite_or_none(s.get("rate_p5")),
+                    "p50Ttft": _finite_or_none(s.get("ttft_p50")),
+                    "p95Ttft": _finite_or_none(s.get("ttft_p95")),
+                    "thresholds": sla_map[id(s)].get("thresholds"),
+                    "basePass": bool(sla_map[id(s)].get("pass")),
+                    "baseViolations": list(sla_map[id(s)].get("violations") or []),
+                    "baseFailed": [_FIELD_KEYS.get(f, f)
+                                   for f in sorted(sla_map[id(s)].get("failed_fields") or [])],
+                }
+                for s in all_stats
+            ],
+        }
+        P.append(render_ratio_script(payload))
+
     P.append('<div class="footer">由 THVV · TokenHub Vendor Verifier 生成</div>')
     P.append("</body></html>")
     return "\n".join(P)
 
 
-def overall_note(all_stats: List[dict], rate: float, fail: int) -> str:
+def overall_note(all_stats: list[dict], rate: float, fail: int) -> str:
     items = ["<ul>"]
     if fail == 0:
         items.append("<li>✅ 全部请求成功，无失败项。</li>")
@@ -722,7 +839,7 @@ _REQUEST_ID_TEXT_RE = re.compile(
 _COMPLETION_TEXT_RE = re.compile(r"\b((?:chat)?cmpl-[A-Za-z0-9_-]{8,})\b")
 
 
-def _take_request_id(obj: Any, found: List[str]) -> None:
+def _take_request_id(obj: Any, found: list[str]) -> None:
     """只看这一层和 error / headers，不进模型输出，避免把正文里的 id 当成请求号。"""
     if not isinstance(obj, dict):
         return
@@ -749,8 +866,8 @@ def _take_request_id(obj: Any, found: List[str]) -> None:
 
 def _vendor_request_id(msgs: Any, error_text: str = "") -> str:
     """失败响应里的供应商请求 id。有 request_id 用 request_id，否则用 completion id。"""
-    request_ids: List[str] = []
-    completion_ids: List[str] = []
+    request_ids: list[str] = []
+    completion_ids: list[str] = []
     items = msgs if isinstance(msgs, list) else ([msgs] if isinstance(msgs, dict) else [])
     for msg in items[:8]:
         if isinstance(msg, str):
@@ -835,7 +952,7 @@ def _failed_detail(row: dict, bucket: str, parallel: int, no: int) -> dict:
     }
 
 
-def render_failure_details(items: List[dict]) -> str:
+def render_failure_details(items: list[dict]) -> str:
     """逐条罗列所有失败请求；点击行内 details 展开完整请求 / 响应 Body。"""
     from html import escape
     out = [
@@ -864,6 +981,186 @@ def render_failure_details(items: List[dict]) -> str:
         )
     out.append('</tbody></table>')
     return "\n".join(out)
+
+
+def _finite_or_none(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+_RATIO_SCRIPT_JS = r"""
+(function () {
+  var dataEl = document.getElementById('sla-data');
+  if (!dataEl) return;
+  var DATA;
+  try { DATA = JSON.parse(dataEl.textContent); } catch (e) { return; }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
+  function pctText(p) {
+    var v = Math.round(p * 1e6) / 1e6;
+    return String(v) + '%';
+  }
+  function fmt2(v) { return Number(v).toFixed(2); }
+
+  function checkHigh(meas, base, key, label, unit, b, violations, failed, ratio, rtext) {
+    if (meas === null || meas === undefined || base === null || base === undefined || base <= 0) {
+      violations.push(label + ' 缺失（档位 ' + b.band_label + '）');
+      failed[key] = true;
+      return;
+    }
+    var r = meas / base;
+    if (r + 1e-12 < ratio) {
+      violations.push(label + ' ' + fmt2(meas) + unit + ' / 基准 ' + fmt2(base) + unit +
+        ' = ' + fmt2(r * 100) + '% < ' + rtext + '（' + b.band_label + '）');
+      failed[key] = true;
+    }
+  }
+  function checkLow(meas, base, key, label, b, violations, failed, ratio, rtext) {
+    if (meas === null || meas === undefined || base === null || base === undefined) {
+      violations.push(label + ' 缺失（档位 ' + b.band_label + '）');
+      failed[key] = true;
+      return;
+    }
+    if (meas <= 0) return;
+    var r = base / meas;
+    if (r + 1e-12 < ratio) {
+      violations.push(label + ' 基准 ' + fmt2(base) + 's / 实测 ' + fmt2(meas) + 's = ' +
+        fmt2(r * 100) + '% < ' + rtext + '（' + b.band_label + '）');
+      failed[key] = true;
+    }
+  }
+
+  function evalRow(row, ratio, rtext) {
+    if (row.mode !== 'admission' || !row.thresholds) {
+      var baseFailed = {};
+      (row.baseFailed || []).forEach(function (f) { baseFailed[f] = true; });
+      return {pass: !!row.basePass, failed: baseFailed, violations: (row.baseViolations || []).slice()};
+    }
+    var b = row.thresholds;
+    var violations = [];
+    var failed = {};
+    checkHigh(row.p50Rate, b.tps_p50, 'p50_rate', 'P50 Rate', ' t/s', b, violations, failed, ratio, rtext);
+    checkHigh(row.p5Rate, b.tps_p5, 'p5_rate', 'P5 Rate', ' t/s', b, violations, failed, ratio, rtext);
+    checkLow(row.p50Ttft, b.ttft_p50, 'p50_ttft', 'P50 TTFT', b, violations, failed, ratio, rtext);
+    checkLow(row.p95Ttft, b.ttft_p95, 'p95_ttft', 'P95 TTFT', b, violations, failed, ratio, rtext);
+    if (row.successRate !== null && row.successRate !== undefined && row.successRate + 1e-9 < 1.0) {
+      violations.push('成功率 ' + fmt2(row.successRate * 100) + '% < 100%');
+      failed.success = true;
+    }
+    var pass = true;
+    for (var k in failed) { if (failed[k]) { pass = false; break; } }
+    return {pass: pass, failed: failed, violations: violations};
+  }
+
+  function applyRatio(pct) {
+    if (!isFinite(pct) || pct <= 0 || pct > 100) return;
+    var ratio = pct / 100;
+    var rtext = pctText(pct);
+    var bad = [];
+    DATA.rows.forEach(function (row) {
+      var res = evalRow(row, ratio, rtext);
+      var tr = document.querySelector('tr[data-row-id="' + row.id + '"]');
+      if (tr) {
+        tr.classList.toggle('row-bad', !res.pass);
+        var cols = tr.querySelectorAll('.cv[data-field]');
+        for (var i = 0; i < cols.length; i++) {
+          var el = cols[i];
+          el.classList.toggle('cell-bad', !!res.failed[el.getAttribute('data-field')]);
+        }
+      }
+      if (!res.pass) bad.push({row: row, violations: res.violations});
+    });
+
+    var rtextEl = document.getElementById('ratio-text');
+    if (rtextEl) rtextEl.textContent = rtext;
+
+    var hints = document.querySelectorAll('.sla-hint[data-band-label]');
+    for (var h = 0; h < hints.length; h++) {
+      var elH = hints[h];
+      var bl = elH.getAttribute('data-band-label');
+      var a = fmt2(parseFloat(elH.getAttribute('data-tps-p50')));
+      var b5 = fmt2(parseFloat(elH.getAttribute('data-tps-p5')));
+      var t50 = fmt2(parseFloat(elH.getAttribute('data-ttft-p50')));
+      var t95 = fmt2(parseFloat(elH.getAttribute('data-ttft-p95')));
+      elH.textContent = '准入基准（' + bl + '）：TPS P50 ' + a + ' ｜ TPS P5 ' + b5 +
+        ' ｜ TTFT P50 ' + t50 + 's ｜ TTFT P95 ' + t95 + 's（准入线 = 基准 × ' + rtext +
+        '；成功率须 100%；KV 命中不参与标红；不达标行标红，未达标单元格加粗）';
+    }
+
+    var total = DATA.rows.length;
+    var card = document.getElementById('sla-card');
+    var cnt = document.getElementById('sla-count');
+    if (cnt) cnt.textContent = bad.length + ' / ' + total;
+    if (card) {
+      card.classList.remove('ok', 'warn');
+      card.classList.add(bad.length ? 'warn' : 'ok');
+    }
+    var wrap = document.getElementById('sla-fail-wrap');
+    var list = document.getElementById('sla-fail-list');
+    var num = document.getElementById('sla-fail-n');
+    if (num) num.textContent = String(bad.length);
+    if (wrap) wrap.style.display = bad.length ? '' : 'none';
+    if (list) {
+      var html = '';
+      bad.slice(0, 30).forEach(function (x) {
+        var r = x.row;
+        html += '<li>档位 <strong>' + esc(r.bucket) + '</strong> 并发 <strong>' + r.parallel +
+          '</strong>' + (r.vendor ? '（' + esc(r.vendor) + '）' : '') + '：' +
+          esc(x.violations.join('；')) + '</li>';
+      });
+      if (bad.length > 30) html += '<li>另有 ' + (bad.length - 30) + ' 项未列出，详见上表标红行。</li>';
+      list.innerHTML = html;
+    }
+  }
+
+  var preset = document.getElementById('ratio-preset');
+  var customWrap = document.getElementById('ratio-custom-wrap');
+  var custom = document.getElementById('ratio-custom');
+  function presetValueFor(pct) {
+    if (!preset) return 'custom';
+    for (var i = 0; i < preset.options.length; i++) {
+      var v = preset.options[i].value;
+      if (v !== 'custom' && Math.abs(parseFloat(v) - pct) < 1e-9) return v;
+    }
+    return 'custom';
+  }
+  function refresh() {
+    if (!preset) return;
+    var isCustom = preset.value === 'custom';
+    if (customWrap) customWrap.hidden = !isCustom;
+    var pct = isCustom ? parseFloat(custom ? custom.value : 'NaN') : parseFloat(preset.value);
+    if (custom) custom.style.borderColor = (isCustom && !(isFinite(pct) && pct > 0 && pct <= 100)) ? '#dc2626' : '';
+    applyRatio(pct);
+  }
+  if (preset) {
+    var passedPct = Math.round(DATA.ratio * 100 * 1e6) / 1e6;
+    preset.value = presetValueFor(passedPct);
+    if (preset.value === 'custom' && custom) custom.value = String(passedPct);
+    preset.addEventListener('change', function () {
+      if (preset.value === 'custom' && custom && !custom.value) {
+        custom.value = String(passedPct);
+      }
+      refresh();
+    });
+  }
+  if (custom) custom.addEventListener('input', refresh);
+  refresh();
+})();
+"""
+
+
+def render_ratio_script(payload: dict) -> str:
+    """把每行原始指标和准入基准嵌入 HTML，供页面顶部下拉/自定义比例实时重算标红。"""
+    data_json = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("</", "<\\/")
+    return ('<script id="sla-data" type="application/json">' + data_json + '</script>'
+            '<script>' + _RATIO_SCRIPT_JS + '</script>')
 
 
 def main():
