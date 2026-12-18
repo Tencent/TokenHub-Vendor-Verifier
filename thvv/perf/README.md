@@ -84,6 +84,7 @@ TOKENIZER=你的tokenizer仓库名
 | Claude / GPT 系列 | `Xenova/gpt-4o`（近似） |
 
 > `TOKENIZER` 可留空：`MODEL_NAME` 命中常见模型族（GLM / DeepSeek / MiniMax / Kimi / Qwen / Hunyuan / Llama / Mistral / Baichuan / Yi / Gemma / Claude / GPT / Phi）时自动推断，显式设置优先。evalscope 通过 ModelScope 加载分词器，手动指定时需填写 ModelScope 仓库名（如 `ZhipuAI/GLM-4.6`、`MiniMax/MiniMax-M2`、`LLM-Research/Meta-Llama-3.1-8B-Instruct`、`01ai/Yi-1.5-34B-Chat`；仅存在于 HuggingFace 的名字压测时会 404）。
+> 超长档位 512k/1m 的 token 计数/过滤固定用数据集构建时的 GLM-4.6 分词器（`DATASET_TOKENIZER`，默认 `ZhipuAI/GLM-4.6`），**不受 `TOKENIZER` 影响**：换成被测模型的分词器后计数会少几个百分点，样本整体落到区间下限以下，报 `produced no conversations`。离线环境把 `DATASET_TOKENIZER` 指向本地 GLM-4.6 分词器目录。
 > 采样温度无需手动设置：默认按模型自适应（kimi/moonshot 系列 = 1.0，其余 = 0.0），可用环境变量 `TEMPERATURE` 显式覆盖（优先级最高）。
 
 ### 3. 环境检查
