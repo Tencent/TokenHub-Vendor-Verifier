@@ -49,7 +49,8 @@
 #   DATASET_TOKENIZER   超长档位（512k/1m）计数/过滤用的分词器，默认 ZhipuAI/GLM-4.6
 #                       （ModelScope 镜像，与数据集构建用的 zai-org/GLM-4.6 分词器字节一致）。
 #                       仅影响 512k/1m，其它档位仍按 TOKENIZER/MODEL_NAME。
-#                       未设置时若显式设置了 TOKENIZER，则这两档沿用该 TOKENIZER。
+#                       显式设置的 TOKENIZER 不作用于这两档（否则样本会被整体过滤）；
+#                       离线环境可指向本地 GLM-4.6 分词器目录。
 #
 # 配置：cp configs/env.example configs/.env 后填写（支持任意 OpenAI 兼容端点）
 # ============================================================
@@ -278,7 +279,10 @@ auto_detect_tokenizer() {
 # 若压测时按被测模型自动换成别家分词器（如 DeepSeek-V3，对中文计数会少数个百分点），
 # 样本会整体落到区间下限以下，被全部过滤，报 "produced no conversations"。
 # 因此这些档位的 token 计数/过滤固定使用数据集构建时的分词器，与被测模型无关。
-# 优先级：DATASET_TOKENIZER（显式指定）> 用户显式设置的 TOKENIZER > 默认 GLM-4.6（ModelScope: ZhipuAI/GLM-4.6）。
+# 优先级：DATASET_TOKENIZER（显式指定）> 默认 GLM-4.6（ModelScope: ZhipuAI/GLM-4.6）。
+# 显式设置的 TOKENIZER 只用于其它档位：它通常是被测模型的分词器（为了 Rate 计数准确），
+# 若沿用到长档同样会把样本整体压到下限以下（如 Kimi-K3.1-Pro 计数约 49.5 万 < 50 万）。
+# 离线环境请用 DATASET_TOKENIZER 指向本地 GLM-4.6 分词器目录。
 LONG_BUCKETS="512k 1m"
 DATASET_TOKENIZER_DEFAULT="ZhipuAI/GLM-4.6"
 
@@ -286,13 +290,7 @@ bucket_tokenizer() {
     local bucket="$1" b
     for b in $LONG_BUCKETS; do
         if [[ "$bucket" == "$b" ]]; then
-            if [[ -n "${DATASET_TOKENIZER:-}" ]]; then
-                echo "$DATASET_TOKENIZER"
-            elif [[ -n "$_TOKENIZER_USER" ]]; then
-                echo "$TOKENIZER"
-            else
-                echo "$DATASET_TOKENIZER_DEFAULT"
-            fi
+            echo "${DATASET_TOKENIZER:-$DATASET_TOKENIZER_DEFAULT}"
             return 0
         fi
     done
